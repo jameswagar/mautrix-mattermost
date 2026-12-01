@@ -1,0 +1,79 @@
+name: build
+
+# Reusable build: vets, tests and builds the binaries for the runners it is
+# given, and uploads each runner's archives (with checksums) as an artifact.
+# release.yml calls it once for Linux and once for macOS so that the two
+# platforms can be published independently.
+
+on:
+  workflow_call:
+    inputs:
+      include:
+        description: >-
+          JSON list of matrix entries: { runner, os, archs }. `archs` lists
+          every binary one runner builds; the first is the runner's own
+          architecture, where the tests and --version check run.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include: ${{ fromJSON(inputs.include) }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      # Full history and tags: build.sh stamps the binary with
+      # `git describe --exact-match --tags`, which needs the tag to be present.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Vet and test (native architecture)
+        run: |
+          go vet -tags goolm ./...
+          go test -race -tags goolm ./...
+
+      # build.sh stamps the binary with `git describe --exact-match --tags`. A
+      # checkout of a tag can arrive without the tag ref, which leaves the version
+      # string empty, so make sure one exists here.
+      - name: Ensure version tag
+        run: |
+          if ! git describe --exact-match --tags >/dev/null 2>&1 && [ -n "$GITHUB_REF_NAME" ]; then
+            git tag "$GITHUB_REF_NAME"
+          fi
+          echo "describe: $(git describe --exact-match --tags 2>/dev/null || echo NONE)"
+
+      # build.sh takes no flags: extra arguments are passed to `go build` after the
+      # package path, where "-o" is read as a package name. It writes
+      # ./mautrix-mattermost, so each architecture is archived before the next.
+      # matrix.archs and matrix.os are interpolated directly: they come only
+      # from the constant matrices in release.yml, never from event data.
+      - name: Build
+        run: |
+          native=$(go env GOHOSTARCH)
+          for arch in ${{ matrix.archs }}; do
+            GOARCH=$arch ./build.sh
+            file mautrix-mattermost
+            if [ "$arch" = "$native" ]; then ./mautrix-mattermost --version; fi
+            archive=mautrix-mattermost-${{ matrix.os }}-$arch.tar.gz
+            tar czf "$archive" mautrix-mattermost
+            shasum -a 256 "$archive" > "$archive.sha256"
+            rm mautrix-mattermost
+          done
+          ls -l mautrix-mattermost-*
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.os }}-${{ matrix.runner }}
+          path: mautrix-mattermost-${{ matrix.os }}-*.tar.gz*
+          if-no-files-found: error
