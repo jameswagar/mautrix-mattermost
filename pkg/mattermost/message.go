@@ -2,7 +2,6 @@ package mattermost
 
 import (
 	"fmt"
-	"time"
 )
 
 // SendPost sends a text message to a channel and returns the new post ID.
@@ -36,11 +35,14 @@ func SendPostWith(serverURL, token string, np NewPost) (string, error) {
 }
 
 // CreatePost creates a post and returns the server's representation.
+//
+// create_at is left to the server. Mattermost honours a client-supplied value,
+// so stamping it here from the local clock puts every post from a host whose
+// clock is slow above messages that were really written before it.
 func CreatePost(serverURL, token string, np NewPost) (*Post, error) {
 	body := map[string]any{
 		"channel_id": np.ChannelID,
 		"message":    np.Message,
-		"create_at":  time.Now().UnixMilli(),
 	}
 	if np.RootID != "" {
 		body["root_id"] = np.RootID
