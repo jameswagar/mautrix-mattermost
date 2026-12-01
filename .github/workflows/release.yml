@@ -2,7 +2,17 @@ name: release
 
 # Builds Linux and macOS binaries from a version tag and attaches them, with
 # checksums, to a GitHub release. Tests run first (on the native architecture of
-# each runner); nothing is published if any build fails.
+# each runner).
+#
+# Linux and macOS are published independently. GitHub's hosted macOS arm64 pool
+# is often short of capacity ("job was not acquired by Runner ... even after
+# multiple attempts"), and a release that waits for it can stall for hours:
+#   - publish-linux creates the release as soon as both Linux builds pass.
+#     A Linux failure still blocks the release.
+#   - publish-macos attaches the macOS binaries to that release once they are
+#     built. If the macOS job is cancelled for lack of runners, re-run the
+#     failed jobs later (`gh run rerun <run-id> --failed`); the binaries are
+#     then added to the existing release.
 #
 # Real release:
 #   git tag v0.2.0 && git push origin v0.2.0
@@ -20,103 +30,62 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    strategy:
-      fail-fast: true
-      matrix:
-        # `archs` lists every binary one runner builds; the first is the
-        # runner's own architecture, where the tests and --version check run.
-        #
-        # Both macOS binaries come from one job. GitHub's hosted macOS arm64
-        # pool is often short of capacity ("job was not acquired by Runner ...
-        # even after multiple attempts"), and every macOS job is another chance
-        # for a release to stall; one job halves that exposure. The Intel
-        # binary is cross-built with Apple clang on the arm64 runner, which
-        # has the Intel toolchain installed.
-        include:
-          - { runner: ubuntu-24.04, os: linux, archs: "amd64" }
-          - { runner: ubuntu-24.04-arm, os: linux, archs: "arm64" }
-          - { runner: macos-latest, os: darwin, archs: "arm64 amd64" }
-    runs-on: ${{ matrix.runner }}
-    env:
-      CGO_ENABLED: "1"
-    steps:
-      # Full history and tags: build.sh stamps the binary with
-      # `git describe --exact-match --tags`, which needs the tag to be present.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
+  build-linux:
+    uses: ./.github/workflows/build.yml
+    with:
+      include: >-
+        [
+          { "runner": "ubuntu-24.04",     "os": "linux", "archs": "amd64" },
+          { "runner": "ubuntu-24.04-arm", "os": "linux", "archs": "arm64" }
+        ]
 
-      - name: Vet and test (native architecture)
-        run: |
-          go vet -tags goolm ./...
-          go test -race -tags goolm ./...
-
-      # build.sh stamps the binary with `git describe --exact-match --tags`. A
-      # checkout of a tag can arrive without the tag ref, which leaves the version
-      # string empty, so make sure one exists here.
-      - name: Ensure version tag
-        run: |
-          if ! git describe --exact-match --tags >/dev/null 2>&1 && [ -n "$GITHUB_REF_NAME" ]; then
-            git tag "$GITHUB_REF_NAME"
-          fi
-          echo "describe: $(git describe --exact-match --tags 2>/dev/null || echo NONE)"
-
-      # build.sh takes no flags: extra arguments are passed to `go build` after the
-      # package path, where "-o" is read as a package name. It writes
-      # ./mautrix-mattermost, so each architecture is archived before the next.
-      - name: Build
-        run: |
-          native=$(go env GOHOSTARCH)
-          for arch in ${{ matrix.archs }}; do
-            GOARCH=$arch ./build.sh
-            file mautrix-mattermost
-            if [ "$arch" = "$native" ]; then ./mautrix-mattermost --version; fi
-            archive=mautrix-mattermost-${{ matrix.os }}-$arch.tar.gz
-            tar czf "$archive" mautrix-mattermost
-            shasum -a 256 "$archive" > "$archive.sha256"
-            rm mautrix-mattermost
-          done
-          ls -l mautrix-mattermost-*
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.os }}-${{ matrix.runner }}
-          path: mautrix-mattermost-${{ matrix.os }}-*.tar.gz*
-          if-no-files-found: error
+  # Both macOS binaries come from one job: every macOS job is another chance to
+  # wait on the hosted pool. The Intel binary is cross-built with Apple clang
+  # on the arm64 runner, which has the Intel toolchain installed.
+  build-macos:
+    uses: ./.github/workflows/build.yml
+    with:
+      include: >-
+        [
+          { "runner": "macos-latest", "os": "darwin", "archs": "arm64 amd64" }
+        ]
 
   # Only a tag push publishes; a manual run stops after the build so a rehearsal
   # can never become a release.
-  publish:
-    needs: build
+  publish-linux:
+    needs: build-linux
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
+          pattern: linux-*
           merge-multiple: true
-
-      # Idempotent: a release that already exists for this tag (a re-run, or one
-      # published by hand while CI was stalled) gets its files replaced and keeps
-      # its notes; otherwise the release is created.
-      - name: Publish release
+      - name: Publish Linux binaries
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          ls -l dist
-          set -- dist/*.tar.gz
-          test "$#" -eq 4
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" dist/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "$GITHUB_REF_NAME" \
-              --generate-notes
-          fi
+        run: ./.github/scripts/publish-release.sh linux 2
+
+  # Waits for publish-linux, so the release already exists and this only
+  # attaches files.
+  publish-macos:
+    needs: [build-macos, publish-linux]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: darwin-*
+          merge-multiple: true
+      - name: Attach macOS binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./.github/scripts/publish-release.sh darwin 2
