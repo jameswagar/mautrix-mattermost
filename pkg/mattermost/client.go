@@ -28,6 +28,14 @@ type Client struct {
 	Logf func(format string, args ...any)
 
 	wmu sync.Mutex // guards all WS writes
+
+	// done is closed by Close and stops both loops. loops lets Close wait for
+	// them, so a replaced connection can never keep reading alongside its
+	// successor: two live sockets deliver every event twice and in the order
+	// they happen to win.
+	done      chan struct{}
+	closeOnce sync.Once
+	loops     sync.WaitGroup
 }
 
 func (c *Client) logf(format string, args ...any) {
@@ -57,6 +65,7 @@ func describeFrame(raw []byte) string {
 // NewClient creates a new Mattermost WS client. serverURL must be the base HTTP(S) URL.
 func NewClient(serverURL, token string) *Client {
 	return &Client{
+		done:      make(chan struct{}),
 		ServerURL: serverURL,
 		Token:     token,
 		Events:    make(chan any, 100),
@@ -96,19 +105,27 @@ func (c *Client) Connect() error {
 		return fmt.Errorf("failed to send auth challenge: %w", err)
 	}
 
+	c.loops.Add(1)
 	go c.readLoop()
+	c.loops.Add(1)
 	go c.pingLoop()
 	return nil
 }
 
-// Close shuts down the WebSocket connection.
+// Close shuts down the WebSocket connection and waits for its read and ping
+// loops to exit, so the caller can rely on no further events arriving.
 func (c *Client) Close() {
-	if c.WS != nil {
-		c.WS.Close()
-	}
+	c.closeOnce.Do(func() {
+		close(c.done)
+		if c.WS != nil {
+			c.WS.Close()
+		}
+		c.loops.Wait()
+	})
 }
 
 func (c *Client) readLoop() {
+	defer c.loops.Done()
 	fmt.Printf("[mm-ws] readLoop started at %s\n", time.Now().Format(time.RFC3339))
 	defer func() {
 		fmt.Printf("[mm-ws] readLoop exiting at %s\n", time.Now().Format(time.RFC3339))
@@ -116,6 +133,11 @@ func (c *Client) readLoop() {
 		close(c.Events)
 	}()
 	for {
+		select {
+		case <-c.done:
+			return
+		default:
+		}
 		_, message, err := c.WS.ReadMessage()
 		if err != nil {
 			fmt.Printf("[mm-ws] read error: %v\n", err)
@@ -128,9 +150,15 @@ func (c *Client) readLoop() {
 }
 
 func (c *Client) pingLoop() {
+	defer c.loops.Done()
 	ticker := time.NewTicker(pingInterval)
 	defer ticker.Stop()
-	for range ticker.C {
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-ticker.C:
+		}
 		c.wmu.Lock()
 		err := c.WS.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeWait))
 		c.wmu.Unlock()
