@@ -317,14 +317,6 @@ func (c *MattermostClient) connectLoop() {
 	backoff := 5 * time.Second
 	failures := 0
 	for {
-		// One connection at a time: a previous client that was replaced must
-		// not keep its reader alive alongside the new one.
-		c.mu.RLock()
-		prev := c.client
-		c.mu.RUnlock()
-		if prev != nil {
-			prev.Close()
-		}
 		cl := mattermost.NewClient(c.serverURL(), c.Token)
 		wsLog := c.lifecycleLogger()
 		cl.Logf = func(format string, args ...any) { wsLog.Debug().Msgf(format, args...) }
@@ -340,7 +332,6 @@ func (c *MattermostClient) connectLoop() {
 			// consumed must not swallow the report of a later, real drop.
 			c.quietReconnect.Store(false)
 			c.processEvents() // blocks until WS closes
-			cl.Close()        // and make sure its loops are gone before retrying
 			backoff = 5 * time.Second
 		}
 		// Mattermost closes the WebSocket without an auth error event when the
