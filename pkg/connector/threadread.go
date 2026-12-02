@@ -134,7 +134,9 @@ func (c *MattermostClient) bridgesChannel(channelID string) bool {
 // readChannelThreads marks the room's threads read up to t, except, with
 // collapsed threads on, those Mattermost counts as unread. When that count
 // cannot be read, nothing is marked: threads then clear when read as threads.
-func (c *MattermostClient) readChannelThreads(channelID string, t time.Time) {
+// Outside the catch-up, a thread already marked read past its latest message
+// is left alone: there is nothing new in it to mark.
+func (c *MattermostClient) readChannelThreads(channelID string, t time.Time, catchUp bool) {
 	var unread map[string]bool
 	if c.collapsedThreads() {
 		var ok bool
@@ -144,10 +146,20 @@ func (c *MattermostClient) readChannelThreads(channelID string, t time.Time) {
 	}
 	roots := c.threadRoots(channelID, t.Add(-threadLookback))
 	for _, root := range sortedKeys(roots) {
-		if !unread[root] {
-			c.queueThreadReceipt(channelID, root, t)
+		if unread[root] || (!catchUp && c.threadReadPast(root, roots[root])) {
+			continue
 		}
+		c.queueThreadReceipt(channelID, root, t)
 	}
+}
+
+// threadReadPast reports whether the thread is already marked read at or
+// after latest.
+func (c *MattermostClient) threadReadPast(rootID string, latest time.Time) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	prev, ok := c.threadReadAt[rootID]
+	return ok && !latest.After(prev)
 }
 
 // sortedKeys gives receipts a stable order.
@@ -278,7 +290,7 @@ func (c *MattermostClient) catchUpThreadReads(teams []*mattermost.Team) {
 		}
 	}
 	if len(views.Times) > 0 {
-		c.handleChannelsViewed(views)
+		c.channelsViewed(views, true)
 	}
 }
 

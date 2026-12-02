@@ -142,6 +142,9 @@ type MattermostClient struct {
 	// viewedAt is how far each channel is known read (see readsync.go).
 	// Guarded by mu.
 	viewedAt map[string]time.Time
+	// receiptTarget is the message each room was last marked read at in
+	// Matrix (readsync.go). Guarded by mu.
+	receiptTarget map[string]networkid.MessageID
 	// teamLabels maps the account's team IDs to their names, for channel
 	// names (teamnames.go). Guarded by mu.
 	teamLabels map[string]string
@@ -502,22 +505,12 @@ func (c *MattermostClient) processEvents() {
 			if evt.UserID == c.UserID {
 				continue // don't echo own typing
 			}
-			portalKey := networkid.PortalKey{ID: networkid.PortalID(evt.ChannelID), Receiver: c.UserLogin.ID}
+			// Typing is not reading: the room is marked read only when the
+			// user views it (readsync.go).
 			c.queueEvent(&mmTypingEvent{
 				channelID: networkid.PortalID(evt.ChannelID),
 				receiver:  c.UserLogin.ID,
 				senderID:  evt.UserID,
-			})
-			// Mark portal as read on behalf of the logged-in user when
-			// someone else starts typing — they're clearly looking at it.
-			c.queueEvent(&simplevent.Receipt{
-				EventMeta: simplevent.EventMeta{
-					Type:       bridgev2.RemoteEventReadReceipt,
-					PortalKey:  portalKey,
-					Sender:     bridgev2.EventSender{IsFromMe: true, SenderLogin: c.UserLogin.ID},
-					LogContext: func(z zerolog.Context) zerolog.Context { return z },
-				},
-				ReadUpTo: time.Now(),
 			})
 
 		case *mattermost.StatusChangeEvent:
