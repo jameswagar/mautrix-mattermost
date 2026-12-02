@@ -161,7 +161,7 @@ type MattermostClient struct {
 	collapsedOn        bool
 	collapsedKnown     bool
 	collapsedThreadsFn func() bool
-	threadRootsFn      func(channelID string, since time.Time) []string
+	threadRootsFn      func(channelID string, since time.Time) map[string]time.Time
 	userThreadsFn      func(teamID string) ([]*mattermost.UserThread, error)
 	unreadThreadsFn    func(teamID string) ([]string, error)
 	lastMainMessageFn  func(channelID string, t time.Time) networkid.MessageID

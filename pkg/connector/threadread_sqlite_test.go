@@ -2,7 +2,6 @@ package connector
 
 import (
 	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -50,9 +49,12 @@ func TestThreadRootsQuerySQLite(t *testing.T) {
 	add("ch2", "me", "rootC", now)                         // another room
 	c := &MattermostClient{UserLogin: &bridgev2.UserLogin{UserLogin: &database.UserLogin{ID: "me"}, Bridge: &bridgev2.Bridge{ID: "test", DB: db}}}
 	got := c.threadRoots("ch1", now.Add(-threadLookback))
-	sort.Strings(got)
-	if strings.Join(got, ",") != "rootA,rootB" {
+	if strings.Join(sortedKeys(got), ",") != "rootA,rootB" {
 		t.Fatalf("roots %v", got)
+	}
+	// Each root carries its thread's latest message, not its first.
+	if !got["rootA"].Equal(time.Unix(0, now.Add(-time.Minute).UnixNano())) || !got["rootB"].Equal(time.Unix(0, now.Add(-2*time.Hour).UnixNano())) {
+		t.Fatalf("latest per root %v", got)
 	}
 	// The room receipt targets the last message outside threads.
 	add("ch1", "me", "", now.Add(-3*time.Hour)) // older main message
