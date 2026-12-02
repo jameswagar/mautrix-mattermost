@@ -75,21 +75,16 @@ func (c *MattermostClient) deferredDeletionSupported() (bool, string) {
 // startLifecyclePoll runs the channel lifecycle poll for as long as the client
 // is connected. The interval is configuration: with none set, lifecycle state
 // is left to the websocket events alone.
-func (c *MattermostClient) startLifecyclePoll() {
+func (c *MattermostClient) startLifecyclePoll(ctx context.Context) {
 	interval, err := bridgeConfig(c.bridge()).channelPollInterval()
 	if err != nil {
 		lg := c.lifecycleLogger()
 		lg.Warn().Err(err).Msg("Ignoring an invalid channel lifecycle poll interval")
 		return
 	}
-	if interval <= 0 || c.done == nil {
+	if interval <= 0 {
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		<-c.done
-		cancel()
-	}()
 	c.runLifecyclePoll(ctx, interval)
 }
 
@@ -150,8 +145,8 @@ func (c *MattermostClient) queueLifecycleCheck(channelID string, allowDelete boo
 // channels excluded, so a connection that missed an archive or a restore keeps
 // missing that channel's events until it is replaced.
 //
-// The close is marked quiet, so asking for it is not reported as a disconnect
-// (see disconnectState).
+// The close is marked as a requested reconnect (CloseForReconnect), so the
+// connection loop reconnects at once and does not report a disconnect.
 func (c *MattermostClient) reconnectWebsocket() {
 	if c.reconnectFn != nil {
 		c.reconnectFn()
@@ -163,6 +158,5 @@ func (c *MattermostClient) reconnectWebsocket() {
 	if cl == nil {
 		return
 	}
-	c.quietReconnect.Store(true)
-	cl.Close()
+	cl.CloseForReconnect()
 }

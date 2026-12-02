@@ -89,7 +89,13 @@ type MattermostClient struct {
 	// presenceSeen is the status last published per Mattermost user id, so a poll
 	// only publishes changes. Guarded by mu.
 	presenceSeen map[string]string
-	done         chan struct{} // closed by Disconnect to stop reconnect loop
+	// done is closed when the current connection is stopped (Disconnect or a
+	// fatal error); cancel stops it, and is nil while no connection loop runs.
+	// loopGen tells a loop that has exited whether it is still the current
+	// one. All three are guarded by mu.
+	done    <-chan struct{}
+	cancel  context.CancelFunc
+	loopGen uint64
 
 	// probeChannelFn overrides the channel lifecycle probe in tests. When nil,
 	// mattermost.ProbeChannel is used.
@@ -98,9 +104,8 @@ type MattermostClient struct {
 	// server listing and websocket reconnect in tests.
 	listChannelStatesFn func() (map[string]*mattermost.Channel, bool)
 	reconnectFn         func()
-	// quietReconnect marks the next websocket close as deliberate (see
-	// reconnectWebsocket), so it is not reported as a disconnect.
-	quietReconnect atomic.Bool
+	// sendStateFn overrides bridge state reporting in tests.
+	sendStateFn func(status.BridgeState)
 	// queueRemoteEventFn overrides event delivery in tests. When nil, events go
 	// to UserLogin.QueueRemoteEvent. The returned result is the framework's
 	// answer (Queued, Ignored or Failed) and is used to decide whether a
@@ -301,47 +306,97 @@ func (c *MattermostClient) channelResyncEvent(ch *mattermost.Channel) *simpleven
 	}
 }
 
+// Connect starts the login's connection loop, once: a second Connect while one
+// is running does nothing, so a login never holds two websockets. Everything
+// the connection runs (the loop, the lifecycle poll, presence and burn-on-read
+// workers) stops when its context ends, as upstream.
 func (c *MattermostClient) Connect(ctx context.Context) {
+	// Interactive logins pass a request context. Use the bridge lifetime so
+	// returning the login response does not stop the connection or poller.
+	if c.UserLogin != nil {
+		if bridge := c.UserLogin.Bridge; bridge != nil && bridge.BackgroundCtx != nil {
+			ctx = c.UserLogin.Log.WithContext(bridge.BackgroundCtx)
+		}
+	}
+	c.mu.Lock()
+	if c.cancel != nil {
+		c.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	c.cancel = cancel
+	c.done = ctx.Done()
+	c.loopGen++
+	gen := c.loopGen
+	c.mu.Unlock()
 	if c.UserID == "" {
-		id, _, err := mattermost.GetSelf(c.serverURL(), c.Token)
+		id, _, err := mattermost.GetSelfContext(ctx, c.serverURL(), c.Token)
 		if err == nil {
 			c.UserID = id
 		}
 	}
 	// Before anything is synced, so names come out in the right format.
 	c.resolveNameFormat(c.lifecycleLogger())
-	c.done = make(chan struct{})
-	c.startPresencePoller(c.done)
-	go c.runBurnReconcileLoop(c.done, burnReconcileEvery)
-	go c.connectLoop()
-	go c.startLifecyclePoll()
+	c.startPresencePoller(ctx.Done())
+	go c.connectLoop(ctx, cancel, gen)
 }
 
-func (c *MattermostClient) connectLoop() {
+// connectionDone is closed when the current connection is stopped.
+func (c *MattermostClient) connectionDone() <-chan struct{} {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.done
+}
+
+func (c *MattermostClient) connectLoop(ctx context.Context, cancel context.CancelFunc, gen uint64) {
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		workers.Wait()
+		c.mu.Lock()
+		if c.loopGen == gen {
+			c.cancel = nil
+		}
+		c.mu.Unlock()
+	}()
+	workers.Go(func() { c.runBurnReconcileLoop(ctx.Done(), burnReconcileEvery) })
+	workers.Go(func() { c.startLifecyclePoll(ctx) })
 	backoff := 5 * time.Second
 	failures := 0
-	for {
+	for ctx.Err() == nil {
 		cl := mattermost.NewClient(c.serverURL(), c.Token)
 		wsLog := c.lifecycleLogger()
 		cl.Logf = func(format string, args ...any) { wsLog.Debug().Msgf(format, args...) }
-		if err := cl.Connect(); err != nil {
+		if err := cl.ConnectContext(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			failures++
-			c.UserLogin.BridgeState.Send(connectFailedState(failures, err))
+			c.sendState(connectFailedState(failures, err))
 		} else {
 			failures = 0
 			c.mu.Lock()
 			c.client = cl
 			c.mu.Unlock()
-			// A new connection is up: a deliberate-reconnect mark that was never
-			// consumed must not swallow the report of a later, real drop.
-			c.quietReconnect.Store(false)
+			stopClose := context.AfterFunc(ctx, cl.Close)
 			c.processEvents() // blocks until WS closes
+			stopClose()
+			if ctx.Err() != nil {
+				return
+			}
 			backoff = 5 * time.Second
+			// A close the connector asked for (reconnectWebsocket) reconnects
+			// at once and reports nothing: the new connection announces
+			// "connected" within seconds.
+			if cl.ReconnectRequested() {
+				continue
+			}
+			c.sendState(websocketDisconnectedState())
 		}
 		// Mattermost closes the WebSocket without an auth error event when the
 		// token is expired or revoked, so check the token over REST before retrying.
-		if _, _, err := mattermost.GetSelf(c.serverURL(), c.Token); errors.Is(err, mattermost.ErrUnauthorized) {
-			c.UserLogin.BridgeState.Send(status.BridgeState{
+		if _, _, err := mattermost.GetSelfContext(ctx, c.serverURL(), c.Token); errors.Is(err, mattermost.ErrUnauthorized) {
+			c.sendState(status.BridgeState{
 				StateEvent: status.StateBadCredentials,
 				Error:      "mm-token-invalid",
 				Message:    "Mattermost session expired or was revoked, please log in again",
@@ -349,7 +404,7 @@ func (c *MattermostClient) connectLoop() {
 			return
 		}
 		select {
-		case <-c.done:
+		case <-ctx.Done():
 			return
 		case <-time.After(backoff):
 			if backoff < 5*time.Minute {
@@ -360,6 +415,7 @@ func (c *MattermostClient) connectLoop() {
 }
 
 func (c *MattermostClient) processEvents() {
+	done := c.connectionDone()
 	for raw := range c.client.Events {
 		// Debug visibility: without this the connector is silent between the
 		// websocket and the portal queue, which hides dropped lifecycle events.
@@ -368,14 +424,14 @@ func (c *MattermostClient) processEvents() {
 		switch evt := raw.(type) {
 		case *mattermost.HelloEvent:
 			// When connected, load all channels and queue resyncs.
-			c.UserLogin.BridgeState.Send(status.BridgeState{
+			c.sendState(status.BridgeState{
 				StateEvent: status.StateConnected,
 			})
 			go func() {
 				c.refreshBurnSettings() // before the sync so room capabilities carry the timer
 				c.syncChannels()
 				c.reconcileAcknowledgements()
-				c.runBurnSettingsLoop(c.done, burnSettingsRefresh) // blocks until disconnect, so it goes last
+				c.runBurnSettingsLoop(done, burnSettingsRefresh) // blocks until disconnect, so it goes last
 			}()
 
 		case *mattermost.PostedEvent:
@@ -474,7 +530,7 @@ func (c *MattermostClient) processEvents() {
 					Type:      bridgev2.RemoteEventMessageRemove,
 					PortalKey: networkid.PortalKey{ID: networkid.PortalID(evt.ChannelID), Receiver: c.UserLogin.ID},
 					// Your own deletion is double-puppeted as you.
-					Sender:     c.userSender(evt.Post.UserID),
+					Sender:     c.eventSender(evt.Post.UserID),
 					LogContext: func(z zerolog.Context) zerolog.Context { return z },
 				},
 				TargetMessage: networkid.MessageID(evt.Post.ID),
@@ -495,7 +551,7 @@ func (c *MattermostClient) processEvents() {
 				EventMeta: simplevent.EventMeta{
 					Type:       evtType,
 					PortalKey:  networkid.PortalKey{ID: networkid.PortalID(evt.ChannelID), Receiver: c.UserLogin.ID},
-					Sender:     c.userSender(evt.Reaction.UserID),
+					Sender:     c.eventSender(evt.Reaction.UserID),
 					LogContext: func(z zerolog.Context) zerolog.Context { return z },
 				},
 				TargetMessage: networkid.MessageID(evt.Reaction.PostID),
@@ -625,7 +681,7 @@ func (c *MattermostClient) processEvents() {
 			c.handleBurnLifecycle(context.Background(), evt)
 
 		case *mattermost.AuthErrorEvent:
-			c.UserLogin.BridgeState.Send(status.BridgeState{
+			c.sendState(status.BridgeState{
 				StateEvent: status.StateBadCredentials,
 				Error:      "mm-auth-error",
 				Message:    evt.Message,
@@ -634,22 +690,7 @@ func (c *MattermostClient) processEvents() {
 		}
 	}
 
-	// Events channel closed — WebSocket disconnected.
-	if state, report := c.disconnectState(); report {
-		c.UserLogin.BridgeState.Send(state)
-	}
-}
-
-// disconnectState is the bridge state to report when the websocket closes. A
-// close the connector asked for (reconnectWebsocket) reports nothing: the new
-// connection announces "connected" within seconds, and an error state in between
-// only shows up as a flicker. The mark is consumed, so a real drop that follows
-// is reported as usual, as a transient disconnect (see connection_state.go).
-func (c *MattermostClient) disconnectState() (status.BridgeState, bool) {
-	if c.quietReconnect.Swap(false) {
-		return status.BridgeState{}, false
-	}
-	return websocketDisconnectedState(), true
+	// Events channel closed: the websocket is gone. connectLoop reports it.
 }
 
 // syncChannels fetches all teams + channels for the user and queues ChatResync events.
@@ -729,15 +770,15 @@ func (c *MattermostClient) syncChannels() {
 	}
 }
 
+// Disconnect stops the connection and its workers. It may be called any
+// number of times, and Connect may follow it at once.
 func (c *MattermostClient) Disconnect() {
-	if c.done != nil {
-		close(c.done)
-	}
-	c.mu.RLock()
-	cl := c.client
-	c.mu.RUnlock()
-	if cl != nil {
-		cl.Close()
+	c.mu.Lock()
+	cancel := c.cancel
+	c.cancel = nil
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
@@ -870,4 +911,13 @@ func (c *MattermostClient) editContent(ctx context.Context, post *mattermost.Pos
 	content := &rendered
 	c.attachPermalinkQuotes(ctx, content, text)
 	return content
+}
+
+// sendState reports a bridge state for this login.
+func (c *MattermostClient) sendState(state status.BridgeState) {
+	if c.sendStateFn != nil {
+		c.sendStateFn(state)
+		return
+	}
+	c.UserLogin.BridgeState.Send(state)
 }

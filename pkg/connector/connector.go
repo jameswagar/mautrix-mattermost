@@ -12,6 +12,7 @@ import (
 
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/id"
 
 	"github.com/bostrot/mautrix-mattermost/pkg/mattermost"
 )
@@ -45,12 +46,17 @@ func (m *MattermostConnector) Start(ctx context.Context) error {
 }
 
 func (m *MattermostConnector) GetName() bridgev2.BridgeName {
+	var networkIcon id.ContentURIString
+	if m.Config != nil {
+		networkIcon = m.Config.SpaceAvatar
+	}
 	return bridgev2.BridgeName{
 		DisplayName:      "Mattermost",
 		NetworkURL:       "https://mattermost.com",
 		NetworkID:        "mattermost",
 		BeeperBridgeType: "github.com/bostrot/mautrix-mattermost",
 		DefaultPort:      29345,
+		NetworkIcon:      networkIcon,
 	}
 }
 
@@ -125,6 +131,7 @@ func (m *MattermostConnector) GetConfig() (string, any, configupgrade.Upgrader) 
 func upgradeConfig(helper configupgrade.Helper) {
 	helper.Copy(configupgrade.Bool, "presence", "enabled")
 	helper.Copy(configupgrade.Str, "display_names")
+	helper.Copy(configupgrade.Str|configupgrade.Null, "space_avatar")
 	helper.Copy(configupgrade.Str, "dm_status")
 	helper.Copy(configupgrade.Str, "channel_poll_interval")
 	helper.Copy(configupgrade.Bool, "team_spaces")
@@ -514,6 +521,9 @@ type Config struct {
 	// DisplayNames picks how Mattermost users are named in Matrix (see
 	// displaynames.go). Empty means "nickname".
 	DisplayNames string `yaml:"display_names"`
+	// SpaceAvatar is the MXC URI shown as the network icon: the avatar of each
+	// user's personal Mattermost space and of the m.bridge info. Empty for none.
+	SpaceAvatar id.ContentURIString `yaml:"space_avatar"`
 	// DMStatus picks how the other person's status shows on 1:1 DM titles
 	// (see dmstatus.go). Empty means "all".
 	DMStatus string `yaml:"dm_status"`
@@ -560,6 +570,10 @@ presence:
 # Changes apply to existing names at the next bridge restart.
 display_names: nickname
 
+# The MXC URI used as the Mattermost network icon: the avatar of your personal
+# Mattermost space in Matrix. Leave empty for none.
+space_avatar:
+
 # The other person's Mattermost status on 1:1 DM titles, with their custom
 # status emoji after it and its text as the DM's topic. Title changes do not
 # appear in the timeline. Channels and group DMs are not changed.
@@ -575,6 +589,7 @@ team_spaces: true
 # Poll for missed archive and restore events at this interval (e.g. 30s).
 # An empty string disables polling: lifecycle state is then left to the
 # websocket events alone.
+# Use the final, non-redirecting server URL at login: safety probes refuse redirects.
 channel_poll_interval: ""
 
 # One login per Mattermost team instead of one login for the whole account.
