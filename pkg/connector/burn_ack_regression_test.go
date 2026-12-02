@@ -15,7 +15,6 @@ func TestBurnMetadataUpdateDoesNotQueueEdit(t *testing.T) {
 		events = append(events, e)
 		return bridgev2.EventHandlingResultSuccess
 	}}
-	c.quietReconnect.Store(true)
 	feed <- &mattermost.PostEditedEvent{ChannelID: "c1", Post: burnPost(meID, secretText, true)}
 	feed <- &mattermost.PostEditedEvent{ChannelID: "c1", Post: &mattermost.Post{ID: "ordinary", UserID: meID, ChannelID: "c1", Message: "edited"}}
 	close(feed)

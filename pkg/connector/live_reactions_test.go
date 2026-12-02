@@ -20,8 +20,6 @@ func TestLiveReactionSenderAttribution(t *testing.T) {
 				c := reactionClient()
 				input := make(chan any, 1)
 				c.client = &mattermost.Client{Events: input}
-				// Closing the finite test stream is deliberate, not a lost connection.
-				c.quietReconnect.Store(true)
 				var queued []bridgev2.RemoteEvent
 				c.queueRemoteEventFn = func(e bridgev2.RemoteEvent) bridgev2.EventHandlingResult {
 					queued = append(queued, e)
