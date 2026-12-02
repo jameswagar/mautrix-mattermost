@@ -60,7 +60,6 @@ func TestDMOtherUserIDNoGuess(t *testing.T) {
 	}
 }
 
-
 // A DM whose name does not say who the other person is asks the server.
 func TestDMOtherUserFallsBackToMembers(t *testing.T) {
 	c := &MattermostClient{
