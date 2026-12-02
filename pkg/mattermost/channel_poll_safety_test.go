@@ -1,11 +1,44 @@
 package mattermost
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
+
+func TestConnectContextCancelsPendingHandshake(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		http.Error(w, "released", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	defer close(release)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := NewClient(srv.URL, "fixture")
+	done := make(chan error, 1)
+	go func() { done <- client.ConnectContext(ctx) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("websocket handshake did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled handshake succeeded")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ConnectContext ignored cancellation during handshake")
+	}
+}
 
 func TestGetAllChannelsIncludingArchivedRejectsIncompleteSnapshots(t *testing.T) {
 	for _, body := range []string{
