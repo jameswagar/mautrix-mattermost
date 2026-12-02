@@ -33,6 +33,13 @@ func TestAttachmentMentionsDoNotPing(t *testing.T) {
 			[]id.UserID{ghostMXID("ubob")}},
 	}
 	renderers := map[string]func(*MattermostClient, *mattermost.Post) *event.MessageEventContent{
+		"new message": func(c *MattermostClient, p *mattermost.Post) *event.MessageEventContent {
+			cm, err := c.convertPost(ctx, nil, "", p)
+			if err != nil || cm == nil || len(cm.Parts) == 0 {
+				t.Fatalf("convertPost: %v %+v", err, cm)
+			}
+			return cm.Parts[0].Content
+		},
 		"edit": func(c *MattermostClient, p *mattermost.Post) *event.MessageEventContent { return c.editContent(ctx, p) },
 		"ack prompt": func(c *MattermostClient, p *mattermost.Post) *event.MessageEventContent {
 			return c.ackPromptContent(ctx, p, "")
