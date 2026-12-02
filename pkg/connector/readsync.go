@@ -119,7 +119,19 @@ func (c *MattermostClient) teamForChannel(channelID string) string {
 }
 
 // handleChannelsViewed mirrors reading in Mattermost as Matrix read receipts.
+//
+// Receipts share the room's queue with messages and each costs a round trip,
+// and Mattermost reports a view after every post while the channel is open.
+// So a view only sends what it moves forward: the room receipt when the room
+// has a newer message than the one last marked read, and thread receipts for
+// threads with replies since they were last marked read.
 func (c *MattermostClient) handleChannelsViewed(evt *mattermost.ChannelsViewedEvent) {
+	c.channelsViewed(evt, false)
+}
+
+// channelsViewed is handleChannelsViewed; catchUp sends every receipt even if
+// it was sent before, because rooms may have been rebuilt since.
+func (c *MattermostClient) channelsViewed(evt *mattermost.ChannelsViewedEvent, catchUp bool) {
 	for channelID, ms := range evt.Times {
 		t := c.now()
 		if ms > 0 {
@@ -127,16 +139,37 @@ func (c *MattermostClient) handleChannelsViewed(evt *mattermost.ChannelsViewedEv
 		}
 		// Remember it, so the Matrix receipt this produces is not sent back.
 		c.noteViewed(channelID, t)
-		c.queueEvent(&simplevent.Receipt{
-			EventMeta: simplevent.EventMeta{
-				Type:      bridgev2.RemoteEventReadReceipt,
-				PortalKey: networkid.PortalKey{ID: networkid.PortalID(channelID), Receiver: c.UserLogin.ID},
-				Sender:    bridgev2.EventSender{IsFromMe: true, SenderLogin: c.UserLogin.ID},
-				Timestamp: c.receiptTime(t),
-			},
-			ReadUpTo:   t,
-			LastTarget: c.lastMainMessage(channelID, t),
-		})
-		c.readChannelThreads(channelID, t)
+		target := c.lastMainMessage(channelID, t)
+		if c.noteReceiptTarget(channelID, target) || catchUp {
+			c.queueEvent(&simplevent.Receipt{
+				EventMeta: simplevent.EventMeta{
+					Type:      bridgev2.RemoteEventReadReceipt,
+					PortalKey: networkid.PortalKey{ID: networkid.PortalID(channelID), Receiver: c.UserLogin.ID},
+					Sender:    bridgev2.EventSender{IsFromMe: true, SenderLogin: c.UserLogin.ID},
+					Timestamp: c.receiptTime(t),
+				},
+				ReadUpTo:   t,
+				LastTarget: target,
+			})
+		}
+		c.readChannelThreads(channelID, t, catchUp)
 	}
+}
+
+// noteReceiptTarget records the message a room is marked read at and reports
+// whether that is news. An unknown target ("") is always news.
+func (c *MattermostClient) noteReceiptTarget(channelID string, target networkid.MessageID) bool {
+	if target == "" {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.receiptTarget == nil {
+		c.receiptTarget = make(map[string]networkid.MessageID)
+	}
+	if c.receiptTarget[channelID] == target {
+		return false
+	}
+	c.receiptTarget[channelID] = target
+	return true
 }

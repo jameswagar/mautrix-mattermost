@@ -22,14 +22,14 @@ func threadReadClient(t *testing.T, collapsed bool) (*MattermostClient, *[]strin
 	t.Helper()
 	c, _, _ := readClient()
 	c.collapsedThreadsFn = func() bool { return collapsed }
-	c.threadRootsFn = func(channelID string, since time.Time) []string {
+	c.threadRootsFn = func(channelID string, since time.Time) map[string]time.Time {
 		if !since.Equal(dmNow.Add(-threadLookback)) && since.Year() < 2000 {
 			t.Errorf("bad lookback %v", since)
 		}
 		if channelID == "chan" {
-			return []string{"r1", "r2"}
+			return map[string]time.Time{"r1": threadActivity, "r2": threadActivity}
 		}
-		return []string{"z"} // other rooms: must never be asked for
+		return map[string]time.Time{"z": threadActivity} // other rooms: must never be asked for
 	}
 	c.unreadThreadsFn = func(team string) ([]string, error) {
 		if team != "teamB" {
@@ -55,6 +55,9 @@ func threadReadClient(t *testing.T, collapsed bool) (*MattermostClient, *[]strin
 	}
 	return c, &got
 }
+
+// threadActivity is when the fixture threads last had a message.
+var threadActivity = time.UnixMilli(1794940000000)
 
 func at(ms int64) string { return time.UnixMilli(ms).UTC().Format("15:04:05") }
 

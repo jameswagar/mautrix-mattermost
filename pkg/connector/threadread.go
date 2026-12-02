@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	"maunium.net/go/mautrix/bridgev2"
@@ -34,9 +35,10 @@ import (
 // with messages in this period.
 var threadLookback = 30 * 24 * time.Hour
 
-const threadRootsQuery = `SELECT DISTINCT thread_root_id FROM message
+const threadRootsQuery = `SELECT thread_root_id, MAX(timestamp) FROM message
 WHERE bridge_id = $1 AND room_id = $2 AND room_receiver = $3
-  AND thread_root_id IS NOT NULL AND thread_root_id <> '' AND timestamp >= $4`
+  AND thread_root_id IS NOT NULL AND thread_root_id <> '' AND timestamp >= $4
+GROUP BY thread_root_id`
 
 const lastMainMessageQuery = `SELECT id FROM message
 WHERE bridge_id = $1 AND room_id = $2 AND room_receiver = $3
@@ -132,7 +134,9 @@ func (c *MattermostClient) bridgesChannel(channelID string) bool {
 // readChannelThreads marks the room's threads read up to t, except, with
 // collapsed threads on, those Mattermost counts as unread. When that count
 // cannot be read, nothing is marked: threads then clear when read as threads.
-func (c *MattermostClient) readChannelThreads(channelID string, t time.Time) {
+// Outside the catch-up, a thread already marked read past its latest message
+// is left alone: there is nothing new in it to mark.
+func (c *MattermostClient) readChannelThreads(channelID string, t time.Time, catchUp bool) {
 	var unread map[string]bool
 	if c.collapsedThreads() {
 		var ok bool
@@ -140,11 +144,32 @@ func (c *MattermostClient) readChannelThreads(channelID string, t time.Time) {
 			return
 		}
 	}
-	for _, root := range c.threadRoots(channelID, t.Add(-threadLookback)) {
-		if !unread[root] {
-			c.queueThreadReceipt(channelID, root, t)
+	roots := c.threadRoots(channelID, t.Add(-threadLookback))
+	for _, root := range sortedKeys(roots) {
+		if unread[root] || (!catchUp && c.threadReadPast(root, roots[root])) {
+			continue
 		}
+		c.queueThreadReceipt(channelID, root, t)
 	}
+}
+
+// threadReadPast reports whether the thread is already marked read at or
+// after latest.
+func (c *MattermostClient) threadReadPast(rootID string, latest time.Time) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	prev, ok := c.threadReadAt[rootID]
+	return ok && !latest.After(prev)
+}
+
+// sortedKeys gives receipts a stable order.
+func sortedKeys(m map[string]time.Time) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // unreadThreads is the set of threads Mattermost counts as unread in a team.
@@ -171,8 +196,9 @@ func (c *MattermostClient) unreadThreads(teamID string) (map[string]bool, bool) 
 	return out, true
 }
 
-// threadRoots lists the roots of the room's threads with messages since.
-func (c *MattermostClient) threadRoots(channelID string, since time.Time) []string {
+// threadRoots maps the roots of the room's threads with messages since to
+// the time of each thread's latest message.
+func (c *MattermostClient) threadRoots(channelID string, since time.Time) map[string]time.Time {
 	if c.threadRootsFn != nil {
 		return c.threadRootsFn(channelID, since)
 	}
@@ -187,11 +213,12 @@ func (c *MattermostClient) threadRoots(channelID string, since time.Time) []stri
 		return nil
 	}
 	defer rows.Close()
-	var roots []string
+	roots := make(map[string]time.Time)
 	for rows.Next() {
 		var root string
-		if rows.Scan(&root) == nil && root != "" {
-			roots = append(roots, root)
+		var latest int64
+		if rows.Scan(&root, &latest) == nil && root != "" {
+			roots[root] = time.Unix(0, latest)
 		}
 	}
 	return roots
@@ -263,7 +290,7 @@ func (c *MattermostClient) catchUpThreadReads(teams []*mattermost.Team) {
 		}
 	}
 	if len(views.Times) > 0 {
-		c.handleChannelsViewed(views)
+		c.channelsViewed(views, true)
 	}
 }
 
