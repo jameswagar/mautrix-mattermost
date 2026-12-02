@@ -530,7 +530,7 @@ func (c *MattermostClient) processEvents() {
 					Type:      bridgev2.RemoteEventMessageRemove,
 					PortalKey: networkid.PortalKey{ID: networkid.PortalID(evt.ChannelID), Receiver: c.UserLogin.ID},
 					// Your own deletion is double-puppeted as you.
-					Sender:     c.userSender(evt.Post.UserID),
+					Sender:     c.eventSender(evt.Post.UserID),
 					LogContext: func(z zerolog.Context) zerolog.Context { return z },
 				},
 				TargetMessage: networkid.MessageID(evt.Post.ID),
@@ -551,7 +551,7 @@ func (c *MattermostClient) processEvents() {
 				EventMeta: simplevent.EventMeta{
 					Type:       evtType,
 					PortalKey:  networkid.PortalKey{ID: networkid.PortalID(evt.ChannelID), Receiver: c.UserLogin.ID},
-					Sender:     c.userSender(evt.Reaction.UserID),
+					Sender:     c.eventSender(evt.Reaction.UserID),
 					LogContext: func(z zerolog.Context) zerolog.Context { return z },
 				},
 				TargetMessage: networkid.MessageID(evt.Reaction.PostID),

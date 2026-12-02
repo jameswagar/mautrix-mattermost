@@ -277,7 +277,7 @@ func (c *MattermostClient) backfillReactions(post *mattermost.Post) []*bridgev2.
 		}
 		seen[key] = true
 
-		sender := c.userSender(r.UserID)
+		sender := c.eventSender(r.UserID)
 		var ts time.Time // zero: bridgev2 places it just after the message
 		if r.CreateAt > 0 {
 			ts = time.UnixMilli(r.CreateAt)

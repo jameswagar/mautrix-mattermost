@@ -169,12 +169,12 @@ func (c *MattermostClient) postSender(post *mattermost.Post) bridgev2.EventSende
 	if post.IsSystem() {
 		return bridgev2.EventSender{}
 	}
-	return c.userSender(post.UserID)
+	return c.eventSender(post.UserID)
 }
 
-// userSender consistently attributes remote activity to the logged-in Matrix
+// eventSender consistently attributes remote activity to the logged-in Matrix
 // user when it came from their Mattermost account, rather than their ghost.
-func (c *MattermostClient) userSender(userID string) bridgev2.EventSender {
+func (c *MattermostClient) eventSender(userID string) bridgev2.EventSender {
 	isFromMe := c.UserID != "" && userID == c.UserID
 	sender := bridgev2.EventSender{Sender: networkid.UserID(userID), IsFromMe: isFromMe}
 	if isFromMe && c.UserLogin != nil {

@@ -14,6 +14,9 @@ network:
     #   nickname  - nickname, then First Last, then username
     # Changes apply to existing names at the next bridge restart.
     display_names: nickname
+    # The MXC URI used as the Mattermost network icon: the avatar of your personal
+    # Mattermost space in Matrix. Leave empty for none.
+    space_avatar:
     # The other person's Mattermost status on 1:1 DM titles, with their custom
     # status emoji after it and its text as the DM's topic. Title changes do not
     # appear in the timeline. Channels and group DMs are not changed.
@@ -29,6 +32,7 @@ network:
     # Poll for missed archive and restore events at this interval (e.g. 30s).
     # An empty string disables polling: lifecycle state is then left to the
     # websocket events alone.
+    # Use the final, non-redirecting server URL at login: safety probes refuse redirects.
     channel_poll_interval: ""
 
     # One login per Mattermost team instead of one login for the whole account.

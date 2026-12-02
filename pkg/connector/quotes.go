@@ -99,10 +99,16 @@ func (c *MattermostClient) sendPost(ctx context.Context, msg *bridgev2.MatrixMes
 	if err != nil {
 		return nil, err
 	}
+	// The server echoes root_id; a response without it keeps the root we sent
+	// (upstream records the requested root).
+	root := post.RootID
+	if root == "" {
+		root = np.RootID
+	}
 	return &database.Message{
 		ID:         networkid.MessageID(post.ID),
 		SenderID:   networkid.UserID(c.UserID),
-		ThreadRoot: networkid.MessageID(post.RootID),
+		ThreadRoot: networkid.MessageID(root),
 	}, nil
 }
 

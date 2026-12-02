@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,9 +13,15 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
-type testUploadIntent struct{ bridgev2.MatrixAPI }
+type testUploadIntent struct {
+	bridgev2.MatrixAPI
+	failFilename string
+}
 
-func (testUploadIntent) UploadMedia(context.Context, id.RoomID, []byte, string, string) (id.ContentURIString, *event.EncryptedFileInfo, error) {
+func (intent testUploadIntent) UploadMedia(_ context.Context, _ id.RoomID, _ []byte, filename, _ string) (id.ContentURIString, *event.EncryptedFileInfo, error) {
+	if filename == intent.failFilename {
+		return "", nil, errors.New("test upload failure")
+	}
 	return "mxc://example/test", nil, nil
 }
 
