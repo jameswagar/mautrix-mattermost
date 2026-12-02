@@ -856,7 +856,7 @@ func (c *MattermostClient) queueNoticeWithExpiry(channelID networkid.PortalID, r
 // again, so an edit does not drop the quote the original message carried.
 func (c *MattermostClient) editContent(ctx context.Context, post *mattermost.Post) *event.MessageEventContent {
 	text := postMarkdown(post)
-	rendered := c.renderPostText(ctx, withAckPrompt(text, c.ackPromptFor(post)))
+	rendered := c.renderPost(ctx, post, withAckPrompt(text, c.ackPromptFor(post)))
 	content := &rendered
 	c.attachPermalinkQuotes(ctx, content, text)
 	return content
