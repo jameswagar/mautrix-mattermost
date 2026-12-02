@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -470,9 +471,10 @@ func (c *MattermostClient) processEvents() {
 			}
 			c.queueEvent(&simplevent.MessageRemove{
 				EventMeta: simplevent.EventMeta{
-					Type:       bridgev2.RemoteEventMessageRemove,
-					PortalKey:  networkid.PortalKey{ID: networkid.PortalID(evt.ChannelID), Receiver: c.UserLogin.ID},
-					Sender:     bridgev2.EventSender{IsFromMe: false},
+					Type:      bridgev2.RemoteEventMessageRemove,
+					PortalKey: networkid.PortalKey{ID: networkid.PortalID(evt.ChannelID), Receiver: c.UserLogin.ID},
+					// Your own deletion is double-puppeted as you.
+					Sender:     c.userSender(evt.Post.UserID),
 					LogContext: func(z zerolog.Context) zerolog.Context { return z },
 				},
 				TargetMessage: networkid.MessageID(evt.Post.ID),
@@ -759,28 +761,36 @@ func (c *MattermostClient) IsThisUser(ctx context.Context, userID networkid.User
 // dmOtherUserID extracts the other participant's ID from a DM channel name.
 // Mattermost DM channel names are "<userID1>__<userID2>".
 func dmOtherUserID(channelName, ownUserID string) string {
-	if len(channelName) < 54 { // 26 + 2 + 26 minimum
+	part1, part2, ok := strings.Cut(channelName, "__")
+	if !ok || part1 == "" || part2 == "" || strings.Contains(part2, "__") {
 		return ""
 	}
-	const sep = "__"
-	idx := len(channelName)/2 - 1
-	// find the __ separator around the middle
-	for i := 0; i < len(channelName)-1; i++ {
-		if channelName[i] == '_' && channelName[i+1] == '_' {
-			idx = i
-			break
+	switch ownUserID {
+	case part1:
+		return part2
+	case part2:
+		return part1
+	}
+	// Neither half is us: guessing would name the DM after the wrong person.
+	return ""
+}
+
+// dmOtherUser returns the other participant of a DM, asking the server for
+// the channel's members when the channel name does not tell.
+func (c *MattermostClient) dmOtherUser(ch *mattermost.Channel) string {
+	if id := dmOtherUserID(ch.Name, c.UserID); id != "" {
+		return id
+	}
+	members, err := c.fetchChannelMembers(ch.ID)
+	if err != nil {
+		return ""
+	}
+	for _, m := range members {
+		if m.UserID != "" && m.UserID != c.UserID {
+			return m.UserID
 		}
 	}
-	if idx <= 0 || idx+2 >= len(channelName) {
-		return ""
-	}
-	_ = sep
-	part1 := channelName[:idx]
-	part2 := channelName[idx+2:]
-	if part1 == ownUserID {
-		return part2
-	}
-	return part1
+	return ""
 }
 
 // resolveDisplayName returns a cached or freshly fetched display name for a Mattermost user.
