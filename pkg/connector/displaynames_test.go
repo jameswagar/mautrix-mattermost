@@ -86,7 +86,8 @@ func TestDisplayNamesSettings(t *testing.T) {
 		wantSSO, want string // names for ssoUser and fullUser
 	}{
 		{"server default is username", "server", "username", "", false, "dee", "alice"},
-		{"empty setting means server", "", "full_name", "", false, "Dee", "Alice Example"},
+		// Empty is nickname, as upstream: the server here shows usernames.
+		{"empty setting means nickname", "", "username", "", false, "Dee", "Alice Example"},
 		{"server full names", "server", "full_name", "", false, "Dee", "Alice Example"},
 		{"own preference overrides the server", "server", "username", "full_name", false, "Dee", "Alice Example"},
 		{"locked server ignores the preference", "server", "username", "full_name", true, "dee", "alice"},
@@ -209,8 +210,8 @@ func TestExampleConfigsDocumentDisplayNames(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(ExampleConfig), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DisplayNames != displayNamesServer {
-		t.Errorf("embedded example display_names = %q, want server", cfg.DisplayNames)
+	if cfg.DisplayNames != displayNamesNickname {
+		t.Errorf("embedded example display_names = %q, want nickname", cfg.DisplayNames)
 	}
 	var file struct {
 		Network Config `yaml:"network"`
@@ -218,8 +219,8 @@ func TestExampleConfigsDocumentDisplayNames(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(mustReadExampleConfig(t)), &file); err != nil {
 		t.Fatal(err)
 	}
-	if file.Network.DisplayNames != displayNamesServer {
-		t.Errorf("example-config.yaml display_names = %q, want server", file.Network.DisplayNames)
+	if file.Network.DisplayNames != displayNamesNickname {
+		t.Errorf("example-config.yaml display_names = %q, want nickname", file.Network.DisplayNames)
 	}
 	if cfg.DMStatus != dmStatusAll || file.Network.DMStatus != dmStatusAll {
 		t.Errorf("dm_status = %q (embedded) / %q (file), want all", cfg.DMStatus, file.Network.DMStatus)

@@ -253,6 +253,11 @@ func (p *PATLoginProcess) SubmitUserInput(ctx context.Context, input map[string]
 	if serverURL == "" || token == "" {
 		return nil, fmt.Errorf("server_url and token are required")
 	}
+	normalized, urlErr := parseServerURL(serverURL)
+	if urlErr != nil {
+		return nil, urlErr
+	}
+	serverURL = normalized
 
 	// Verify the token by fetching /users/me.
 	userID, username, err := mattermost.GetSelf(serverURL, token)
@@ -312,6 +317,11 @@ func (p *PasswordLoginProcess) SubmitUserInput(ctx context.Context, input map[st
 	if serverURL == "" || email == "" || password == "" {
 		return nil, fmt.Errorf("server_url, email and password are required")
 	}
+	normalized, urlErr := parseServerURL(serverURL)
+	if urlErr != nil {
+		return nil, urlErr
+	}
+	serverURL = normalized
 
 	token, err := mattermost.LoginWithPassword(serverURL, email, password)
 	if err != nil {
@@ -373,6 +383,11 @@ func (p *CookieLoginProcess) SubmitUserInput(ctx context.Context, input map[stri
 	if serverURL == "" || token == "" {
 		return nil, fmt.Errorf("server_url and token are required")
 	}
+	normalized, urlErr := parseServerURL(serverURL)
+	if urlErr != nil {
+		return nil, urlErr
+	}
+	serverURL = normalized
 
 	// MMAUTHTOKEN is accepted as a Bearer token directly.
 	userID, username, err := mattermost.GetSelf(serverURL, token)
@@ -447,11 +462,11 @@ func (p *WebviewLoginProcess) SubmitCookies(ctx context.Context, cookies map[str
 // webviewCookieStep builds the cookies login step for the given server URL and
 // returns the normalized URL.
 func webviewCookieStep(rawURL string) (*bridgev2.LoginStep, string, error) {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return nil, "", fmt.Errorf("invalid server URL %q", rawURL)
+	serverURL, err := parseServerURL(rawURL)
+	if err != nil {
+		return nil, "", err
 	}
-	serverURL := strings.TrimRight(u.Scheme+"://"+u.Host+u.Path, "/")
+	u, _ := url.Parse(serverURL)
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeCookies,
 		StepID:       "com.bostrot.mattermost.webview_cookie",
@@ -467,17 +482,37 @@ func webviewCookieStep(rawURL string) (*bridgev2.LoginStep, string, error) {
 					CookieDomain: u.Hostname(),
 				}},
 			}},
-			// After login Mattermost lands on /<team>/channels/... or /<team>/messages/...
-			WaitForURLPattern: "^" + regexp.QuoteMeta(serverURL) + "/[^/]+/(channels|messages)/",
+			// After login Mattermost lands on /<team>/channels/... or
+			// /<team>/messages/..., or on /select_team or /create_team for
+			// someone in no team yet. All of them need a session.
+			WaitForURLPattern: "^" + regexp.QuoteMeta(serverURL) + "/([^/]+/(channels|messages)/|(select_team|create_team)([/?#]|$))",
 		},
 	}, serverURL, nil
+}
+
+// parseServerURL normalizes the server URL a user typed: https:// is assumed
+// when no scheme is given (people type "mm.example.com"), and a trailing slash,
+// a pasted /login page, query and fragment are dropped. A subpath is kept for
+// servers that live under one.
+func parseServerURL(rawURL string) (string, error) {
+	raw := strings.TrimSpace(rawURL)
+	if raw != "" && !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return "", fmt.Errorf("invalid server URL %q", rawURL)
+	}
+	path := strings.TrimRight(u.Path, "/")
+	path = strings.TrimSuffix(path, "/login")
+	return strings.TrimRight(u.Scheme+"://"+u.Host+path, "/"), nil
 }
 
 // Config holds the bridge-specific configuration.
 type Config struct {
 	Presence PresenceConfig `yaml:"presence"`
 	// DisplayNames picks how Mattermost users are named in Matrix (see
-	// displaynames.go). Empty means "server".
+	// displaynames.go). Empty means "nickname".
 	DisplayNames string `yaml:"display_names"`
 	// DMStatus picks how the other person's status shows on 1:1 DM titles
 	// (see dmstatus.go). Empty means "all".
@@ -523,7 +558,7 @@ presence:
 #   full_name - First Last, falling back to username
 #   nickname  - nickname, then First Last, then username
 # Changes apply to existing names at the next bridge restart.
-display_names: server
+display_names: nickname
 
 # The other person's Mattermost status on 1:1 DM titles, with their custom
 # status emoji after it and its text as the DM's topic. Title changes do not

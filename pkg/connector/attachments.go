@@ -1,9 +1,12 @@
 package connector
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strings"
+
+	"maunium.net/go/mautrix/event"
 
 	"github.com/bostrot/mautrix-mattermost/pkg/mattermost"
 )
@@ -40,6 +43,23 @@ func postMarkdown(post *mattermost.Post) string {
 		}
 	}
 	return strings.Join(blocks, "\n\n")
+}
+
+// renderPost renders text built from a post (its Markdown, attachments
+// included, possibly with an acknowledgement prompt) with mention pills. Only
+// the post's own message may ping anyone: an @channel or @user inside an
+// integration's attachment is shown but does not notify, as in Mattermost.
+func (c *MattermostClient) renderPost(ctx context.Context, post *mattermost.Post, text string) event.MessageEventContent {
+	content := c.renderPostText(ctx, text)
+	own := post.QuotedReplyBody()
+	if text != own {
+		mentions := c.renderPostText(ctx, own).Mentions
+		if mentions == nil {
+			mentions = &event.Mentions{}
+		}
+		content.Mentions = mentions
+	}
+	return content
 }
 
 // restatesMessage reports whether an attachment only repeats the message text,

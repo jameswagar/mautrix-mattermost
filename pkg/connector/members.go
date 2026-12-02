@@ -43,7 +43,7 @@ func (c *MattermostClient) chatMembers(ctx context.Context, ch *mattermost.Chann
 	}
 
 	if ch.IsDM() {
-		if otherID := dmOtherUserID(ch.Name, c.UserID); otherID != "" {
+		if otherID := c.dmOtherUser(ch); otherID != "" {
 			list.OtherUserID = networkid.UserID(otherID)
 			member := joinedMember(otherID)
 			if u := c.memberProfiles(ctx, []string{otherID})[otherID]; u != nil {

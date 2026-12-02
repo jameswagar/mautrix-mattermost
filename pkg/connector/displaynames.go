@@ -17,17 +17,18 @@ const (
 )
 
 // parseDisplayNames validates network.display_names. For a fixed choice it
-// returns the Mattermost name format; for "server" (or empty) it returns "",
-// meaning the format is read from Mattermost at connect.
+// returns the Mattermost name format; for "server" it returns "", meaning the
+// format is read from Mattermost at connect. Empty means "nickname", as
+// upstream: nickname, then First Last, then username.
 func parseDisplayNames(setting string) (string, error) {
 	switch setting {
-	case "", displayNamesServer:
+	case displayNamesServer:
 		return "", nil
 	case displayNamesUsername:
 		return mattermost.NameFormatUsername, nil
 	case displayNamesFullName:
 		return mattermost.NameFormatFullName, nil
-	case displayNamesNickname:
+	case "", displayNamesNickname:
 		return mattermost.NameFormatNicknameFullName, nil
 	}
 	return "", fmt.Errorf("unknown value %q (want server, username, full_name or nickname)", setting)

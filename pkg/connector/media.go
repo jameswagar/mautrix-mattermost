@@ -81,7 +81,7 @@ func (c *MattermostClient) convertPost(ctx context.Context, intent bridgev2.Matr
 			c.embedPostCaption(ctx, intent, roomID, post, parts, text, quoted)
 		} else {
 			// Text-only message.
-			textContent := c.renderPostText(ctx, text)
+			textContent := c.renderPost(ctx, post, text)
 			textContent.BeeperLinkPreviews = c.linkPreviews(ctx, intent, roomID, post)
 			// Quote linked Mattermost posts under the link. Best effort: the
 			// message is sent either way.
@@ -251,7 +251,7 @@ func (c *MattermostClient) embedPostCaption(ctx context.Context, intent bridgev2
 	}
 	firstContent := parts[0].Content
 	firstContent.FileName = firstContent.Body
-	rendered := c.renderPostText(ctx, text)
+	rendered := c.renderPost(ctx, post, text)
 	firstContent.BeeperLinkPreviews = c.linkPreviews(ctx, intent, roomID, post)
 	firstContent.Mentions = rendered.Mentions
 	firstContent.Body = rendered.Body

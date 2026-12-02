@@ -108,7 +108,7 @@ func (c *MattermostClient) dmRoomInfo(ch *mattermost.Channel) (title, topic *str
 	if ch == nil || !ch.IsDM() {
 		return nil, nil
 	}
-	otherID := dmOtherUserID(ch.Name, c.UserID)
+	otherID := c.dmOtherUser(ch)
 	if otherID == "" {
 		return nil, nil
 	}

@@ -159,10 +159,10 @@ username, whatever is displayed.
 
 | Value | Name shown |
 |---|---|
-| `server` (default) | As Mattermost shows them to you: your own *Display → Teammate Name Display* preference, else the server's setting (unless the server locks it) |
+| `server` | As Mattermost shows them to you: your own *Display → Teammate Name Display* preference, else the server's setting (unless the server locks it) |
 | `username` | `alice` |
 | `full_name` | `Alice Example`; falls back to the username |
-| `nickname` | Nickname, then full name, then username |
+| `nickname` (default) | Nickname, then full name, then username, so accounts with none of those set show their username |
 
 The setting is read at connect, and every member's name is refreshed on the startup
 sync, so a change applies to existing names at the next restart. An unknown value

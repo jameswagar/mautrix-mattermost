@@ -381,7 +381,7 @@ func (c *MattermostClient) ackPromptContent(ctx context.Context, post *mattermos
 		return &event.MessageEventContent{MsgType: event.MsgNotice, Body: withAckPrompt(burnPlaceholderBody(post.BurnReadDuration()), prompt)}
 	}
 	text := postMarkdown(post)
-	rendered := c.renderPostText(ctx, withAckPrompt(text, prompt))
+	rendered := c.renderPost(ctx, post, withAckPrompt(text, prompt))
 	c.attachPermalinkQuotes(ctx, &rendered, text)
 	return &rendered
 }
