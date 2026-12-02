@@ -512,7 +512,7 @@ func parseServerURL(rawURL string) (string, error) {
 type Config struct {
 	Presence PresenceConfig `yaml:"presence"`
 	// DisplayNames picks how Mattermost users are named in Matrix (see
-	// displaynames.go). Empty means "server".
+	// displaynames.go). Empty means "nickname".
 	DisplayNames string `yaml:"display_names"`
 	// DMStatus picks how the other person's status shows on 1:1 DM titles
 	// (see dmstatus.go). Empty means "all".
@@ -558,7 +558,7 @@ presence:
 #   full_name - First Last, falling back to username
 #   nickname  - nickname, then First Last, then username
 # Changes apply to existing names at the next bridge restart.
-display_names: server
+display_names: nickname
 
 # The other person's Mattermost status on 1:1 DM titles, with their custom
 # status emoji after it and its text as the DM's topic. Title changes do not
