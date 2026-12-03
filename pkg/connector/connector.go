@@ -137,6 +137,7 @@ func upgradeConfig(helper configupgrade.Helper) {
 	helper.Copy(configupgrade.Bool, "team_spaces")
 	helper.Copy(configupgrade.Bool, "team_logins")
 	helper.Copy(configupgrade.Bool, "mute_channels_on_create")
+	helper.Copy(configupgrade.Bool, "flatten_muted_threads")
 	helper.Copy(configupgrade.Str, "account_space_name")
 	helper.Copy(configupgrade.Bool, "quoted_replies")
 	helper.Copy(configupgrade.Bool, "expire_ephemeral_notices")
@@ -542,6 +543,9 @@ type Config struct {
 	// MuteChannelsOnCreate mutes a team channel's room when it is created,
 	// so channels stay quiet and DMs notify.
 	MuteChannelsOnCreate bool `yaml:"mute_channels_on_create"`
+	// FlattenMutedThreads bridges a reply in a thread that does not concern the
+	// user as a plain message when the channel is muted (see flatten.go).
+	FlattenMutedThreads bool `yaml:"flatten_muted_threads"`
 	// AccountSpaceName names an account login's own space (teamtoggle.go).
 	// Empty keeps the framework's "Mattermost (<login>)".
 	AccountSpaceName string `yaml:"account_space_name"`
@@ -602,6 +606,13 @@ team_logins: false
 # DMs notify. Unmute any room you want to hear from. Mutes you set in
 # Mattermost are copied either way.
 mute_channels_on_create: true
+
+# In a channel you have muted in Mattermost, bridge a reply to a thread you are
+# not in as a plain message. Matrix clients such as Beeper still notify for
+# thread replies in a muted room, so a bot reporting into one long thread would
+# ping you for every line. Replies that mention you (@you, @channel, @here,
+# @all), threads you started or wrote in, and your own posts keep their thread.
+flatten_muted_threads: false
 
 # Name of the account's own space, which holds the DMs and the team spaces,
 # when one login covers the account. Empty keeps "Mattermost (<username>)".

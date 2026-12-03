@@ -175,6 +175,11 @@ type MattermostClient struct {
 	unreadThreadsFn    func(teamID string) ([]string, error)
 	lastMainMessageFn  func(channelID string, t time.Time) networkid.MessageID
 	muteRoomFn         func(channelID string, until time.Time) bool
+
+	// flattenMutedThreadsFn and inThreadFn override the network option and the
+	// "the user is in this thread" lookup (see flatten.go).
+	flattenMutedThreadsFn func() bool
+	inThreadFn            func(channelID, root string) bool
 	// Test hooks for account logins (teamtoggle.go).
 	accountLoginsFn func() bool
 	listTeamsFn     func() ([]*mattermost.Team, error)

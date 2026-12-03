@@ -46,6 +46,13 @@ network:
     # Mattermost are copied either way.
     mute_channels_on_create: true
 
+    # In a channel you have muted in Mattermost, bridge a reply to a thread you are
+    # not in as a plain message. Matrix clients such as Beeper still notify for
+    # thread replies in a muted room, so a bot reporting into one long thread would
+    # ping you for every line. Replies that mention you (@you, @channel, @here,
+    # @all), threads you started or wrote in, and your own posts keep their thread.
+    flatten_muted_threads: false
+
     # Name of the account's own space, which holds the DMs and the team spaces,
     # when one login covers the account. Empty keeps "Mattermost (<username>)".
     account_space_name: Mattermost DMs
