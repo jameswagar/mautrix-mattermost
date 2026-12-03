@@ -243,11 +243,14 @@ func TestExampleConfigsDocumentDisplayNames(t *testing.T) {
 	if !cfg.ExpireEphemeralNotices || !file.Network.ExpireEphemeralNotices {
 		t.Errorf("expire_ephemeral_notices off by default (embedded %v / file %v)", cfg.ExpireEphemeralNotices, file.Network.ExpireEphemeralNotices)
 	}
+	if cfg.FlattenMutedThreads || file.Network.FlattenMutedThreads {
+		t.Errorf("flatten_muted_threads on by default (embedded %v / file %v)", cfg.FlattenMutedThreads, file.Network.FlattenMutedThreads)
+	}
 }
 
 func TestDisplayNamesSurvivesConfigUpgrade(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte("network:\n    display_names: full_name\n    dm_status: dnd\n    team_spaces: false\n    team_logins: true\n    mute_channels_on_create: false\n    account_space_name: Work\n    quoted_replies: false\n    expire_ephemeral_notices: false\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("network:\n    display_names: full_name\n    dm_status: dnd\n    team_spaces: false\n    team_logins: true\n    mute_channels_on_create: false\n    account_space_name: Work\n    quoted_replies: false\n    expire_ephemeral_notices: false\n    flatten_muted_threads: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	example, _, networkUpgrader := (&MattermostConnector{}).GetConfig()
@@ -279,6 +282,9 @@ func TestDisplayNamesSurvivesConfigUpgrade(t *testing.T) {
 	}
 	if full.Network.DisplayNames != "full_name" {
 		t.Fatalf("display_names lost in upgrade:\n%s", data)
+	}
+	if !full.Network.FlattenMutedThreads {
+		t.Fatalf("flatten_muted_threads lost in upgrade:\n%s", data)
 	}
 }
 

@@ -61,6 +61,7 @@ func (c *MattermostClient) convertPost(ctx context.Context, intent bridgev2.Matr
 	}
 	var parts []*bridgev2.ConvertedMessagePart
 	replyTo, threadRoot := threadRelation(post)
+	threadRoot = c.flattenThreadRoot(post, threadRoot)
 
 	// Server messages (joins, adds, renames, lifecycle) are notices.
 	if post.IsSystem() {
@@ -362,6 +363,7 @@ func (c *MattermostClient) mapEditParts(post *mattermost.Post, existing []*datab
 	}
 	if len(added) > 0 {
 		replyTo, threadRoot := threadRelation(post)
+		threadRoot = c.flattenThreadRoot(post, threadRoot)
 		edit.AddedParts = &bridgev2.ConvertedMessage{
 			ReplyTo:    replyTo,
 			ThreadRoot: threadRoot,

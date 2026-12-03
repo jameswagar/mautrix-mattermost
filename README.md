@@ -209,6 +209,13 @@ bridge covers a Discord account:
 - New channel rooms start muted, so channels stay quiet while DMs notify; unmute the
   ones you want to hear from (`network.mute_channels_on_create`, on by default). Rooms
   that already exist are never re-muted.
+- Beeper and other Matrix clients still notify for a reply inside a thread, even in a
+  muted room. With `network.flatten_muted_threads` on (off by default), a reply to a
+  thread you are not in, in a channel you have muted in Mattermost, is bridged as a plain
+  message instead, so a muted channel stays quiet. Replies that mention you (`@you`,
+  `@channel`, `@here`, `@all`), threads you started or wrote in, and your own posts keep
+  their thread. Nothing changes in Mattermost, and replying to a flattened message from
+  Matrix still lands in the right thread.
 
 The account's own space, which holds the DMs and the team spaces, is named
 `Mattermost DMs` (`network.account_space_name`; empty keeps the framework's
