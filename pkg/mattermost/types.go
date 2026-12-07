@@ -132,11 +132,14 @@ type OpenGraphImage struct {
 	Height    int    `json:"height"`
 }
 
-// PostImage is an image's size as the server measured it.
+// PostImage is an image the post shows inline (a GIF picker or Markdown
+// image) or that it refers to, with the size (and GIF frame count) the server
+// measured.
 type PostImage struct {
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
-	Format string `json:"format"`
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
+	Format     string `json:"format"`
+	FrameCount int    `json:"frame_count,omitempty"`
 }
 
 // IsSystem reports whether the post is a server message ("alice joined the
