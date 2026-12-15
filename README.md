@@ -315,6 +315,12 @@ clients that support them show the preview without fetching the page. The
 bridge downloads the image (http or https, up to 5 MB) and uploads it; if that
 fails, the preview is sent without an image.
 
+A message that links another Mattermost post is sent with that post quoted. The
+quoted post's own link previews are sent with the message too, as Mattermost shows
+them inside the quote, after the message's own previews and up to three in all. A
+preview is sent only for a link that is in the quote: a long post cut short has lost
+its later links, and their previews with them.
+
 Mattermost's own messages, such as "alice joined the channel" or "bob added to
 the channel by alice", come from the bridge bot as notices, not from the person
 they name.

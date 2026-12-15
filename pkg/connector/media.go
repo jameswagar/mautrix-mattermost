@@ -87,6 +87,7 @@ func (c *MattermostClient) convertPost(ctx context.Context, intent bridgev2.Matr
 			// Quote linked Mattermost posts under the link. Best effort: the
 			// message is sent either way.
 			c.attachPermalinkQuotes(ctx, &textContent, quoted)
+			c.addQuotedPreviews(ctx, intent, roomID, &textContent, quoted)
 			cm := &bridgev2.ConvertedMessage{
 				ReplyTo:    replyTo,
 				ThreadRoot: threadRoot,
@@ -261,6 +262,7 @@ func (c *MattermostClient) embedPostCaption(ctx context.Context, intent bridgev2
 		firstContent.Format = rendered.Format
 	}
 	c.attachPermalinkQuotes(ctx, firstContent, quoted)
+	c.addQuotedPreviews(ctx, intent, roomID, firstContent, quoted)
 }
 
 // firstPartMetadata rebuilds the acknowledgement state for the part carrying
