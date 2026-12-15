@@ -7,8 +7,10 @@ import (
 	"strings"
 	"time"
 
+	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/format"
+	"maunium.net/go/mautrix/id"
 
 	"github.com/bostrot/mautrix-mattermost/pkg/mattermost"
 )
@@ -18,7 +20,9 @@ import (
 // an authenticated token. This file quotes the linked post under the link, the
 // way Slack unfurls a message link. A quote is used rather than a
 // com.beeper.linkpreviews card because clients clamp cards to a few lines with
-// no way to expand them, and do not render the post's markdown.
+// no way to expand them, and do not render the post's markdown. The quoted
+// post's own link cards are another matter: they are carried over beside the
+// quote (addQuotedPreviews), as Mattermost shows them inside it.
 
 const (
 	// maxPreviewsPerMessage bounds the work done for one message.
@@ -117,6 +121,9 @@ func serverHost(serverURL string) string {
 type quotedPost struct {
 	Title string // "author in channel"
 	Text  string // the post's markdown, normalised by normalizePostText
+	// meta holds the quoted post's own link cards (embeds and image sizes),
+	// carried over by addQuotedPreviews. Nothing else of its metadata is kept.
+	meta *mattermost.PostMetadata
 }
 
 type cachedPreview struct {
@@ -160,6 +167,9 @@ func (c *MattermostClient) resolvePermalink(postID string) *quotedPost {
 		return nil
 	}
 	q := &quotedPost{Text: normalizePostText(postMarkdown(post))}
+	if m := post.Metadata; m != nil && len(m.Embeds) > 0 {
+		q.meta = &mattermost.PostMetadata{Embeds: m.Embeds, Images: m.Images}
+	}
 	var author, channel string
 	if post.UserID != "" {
 		if u, err := mattermost.GetUser(c.serverURL(), c.Token, post.UserID); err == nil && u != nil {
@@ -276,6 +286,40 @@ func (c *MattermostClient) attachPermalinkQuotes(ctx context.Context, content *e
 	}
 	content.Body += plain.String()
 	content.FormattedBody += rich.String()
+}
+
+// addQuotedPreviews carries over the link cards of the posts quoted under a
+// message, so a quote looks in Matrix as it does in Mattermost: the linked
+// post with its own card. It runs after attachPermalinkQuotes and adds a card
+// only for a link that is in the message body (a quote cut short has lost its
+// links), never one the message already has, and never beyond maxPreviews in
+// all. The message's own cards come first. Best effort: a post that cannot be
+// resolved adds nothing.
+func (c *MattermostClient) addQuotedPreviews(ctx context.Context, intent bridgev2.MatrixAPI, roomID id.RoomID, content *event.MessageEventContent, text string) {
+	if content == nil || text == "" {
+		return
+	}
+	have := make(map[string]bool, len(content.BeeperLinkPreviews))
+	for _, lp := range content.BeeperLinkPreviews {
+		have[lp.MatchedURL] = true
+	}
+	for _, link := range findPermalinks(text, c.serverURL()) {
+		room := maxPreviews - len(content.BeeperLinkPreviews)
+		if room <= 0 || ctx.Err() != nil {
+			return
+		}
+		q := c.resolvePermalink(link.PostID)
+		if q == nil || q.meta == nil {
+			continue
+		}
+		stub := &mattermost.Post{ID: link.PostID, Metadata: q.meta}
+		for _, lp := range c.buildLinkPreviews(ctx, intent, roomID, stub, room, func(u string) bool {
+			return u != "" && !have[u] && strings.Contains(content.Body, u)
+		}) {
+			have[lp.MatchedURL] = true
+			content.BeeperLinkPreviews = append(content.BeeperLinkPreviews, lp)
+		}
+	}
 }
 
 // renderQuotedMarkdown renders a post's markdown the same way the bridge

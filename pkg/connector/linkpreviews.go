@@ -36,12 +36,19 @@ const (
 
 // linkPreviews builds the bundled previews for a post's text.
 func (c *MattermostClient) linkPreviews(ctx context.Context, intent bridgev2.MatrixAPI, roomID id.RoomID, post *mattermost.Post) []*event.BeeperLinkPreview {
+	return c.buildLinkPreviews(ctx, intent, roomID, post, maxPreviews, nil)
+}
+
+// buildLinkPreviews is linkPreviews with a cap and a filter: at most limit
+// previews, and only for links that keep(matchedURL) accepts (nil keeps all).
+// A rejected link costs no image download.
+func (c *MattermostClient) buildLinkPreviews(ctx context.Context, intent bridgev2.MatrixAPI, roomID id.RoomID, post *mattermost.Post, limit int, keep func(matchedURL string) bool) []*event.BeeperLinkPreview {
 	if post == nil || post.Metadata == nil {
 		return nil
 	}
 	var out []*event.BeeperLinkPreview
 	for _, e := range post.Metadata.Embeds {
-		if len(out) == maxPreviews {
+		if len(out) >= limit {
 			break
 		}
 		if e == nil || e.Type != "opengraph" || len(e.Data) == 0 {
@@ -54,6 +61,9 @@ func (c *MattermostClient) linkPreviews(ctx context.Context, intent bridgev2.Mat
 		matched := e.URL
 		if matched == "" {
 			matched = og.URL
+		}
+		if keep != nil && !keep(matched) {
+			continue
 		}
 		lp := &event.BeeperLinkPreview{
 			MatchedURL: matched,
