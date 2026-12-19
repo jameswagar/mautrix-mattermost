@@ -13,21 +13,62 @@ import (
 type channelLifecycleHint struct {
 	channelID   string
 	allowDelete bool
+	// reconnectOnly checks whether a restore needs a fresh websocket, without
+	// probing or resyncing the room itself.
+	reconnectOnly bool
 }
 
 // A single worker keeps REST probes off the websocket event loop.
 func (c *MattermostClient) runChannelLifecycle(ctx context.Context, hints <-chan channelLifecycleHint) {
+	reconnectPending := false
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
 		case hint := <-hints:
-			c.handleChannelLifecycle(ctx, hint.channelID, hint.allowDelete, c.queueLifecycleEvent)
+			if c.processLifecycleHint(ctx, hint, c.queueLifecycleEvent) {
+				reconnectPending = true
+			}
+			// A batch of restore hints should cause one reconnect, once the
+			// queue has drained: every reconnect triggers a full channel sync.
+			if reconnectPending && len(hints) == 0 && ctx.Err() == nil {
+				c.reconnectWebsocket()
+				reconnectPending = false
+			}
 		}
 	}
 }
 
+// processLifecycleHint reports whether the caller should reconnect the
+// websocket now: a restore hint for a channel the client already knows, whose
+// probe confirms it is active, needs a fresh Mattermost membership cache.
+func (c *MattermostClient) processLifecycleHint(ctx context.Context, hint channelLifecycleHint, queue func(bridgev2.RemoteEvent)) bool {
+	tracked := false
+	if !hint.allowDelete {
+		c.mu.RLock()
+		_, tracked = c.channels[hint.channelID]
+		c.mu.RUnlock()
+	}
+	if hint.reconnectOnly {
+		if !tracked || ctx.Err() != nil {
+			return false
+		}
+		_, outcome := c.probeChannelLifecycle(ctx, hint.channelID, false)
+		return outcome == lifecycleActive && ctx.Err() == nil
+	}
+	outcome := c.handleChannelLifecycle(ctx, hint.channelID, hint.allowDelete, queue)
+	// A restore announced over the websocket needs the same fresh connection
+	// as one found by polling (see runLifecyclePoll). channel_restored is sent
+	// to the whole team, so a channel this login never tracked does not need
+	// one just because the probe returns active.
+	return !hint.allowDelete && outcome == lifecycleActive && tracked && ctx.Err() == nil
+}
+
 func (c *MattermostClient) queueLifecycleEvent(evt bridgev2.RemoteEvent) {
+	if c.queueLifecycleFn != nil {
+		c.queueLifecycleFn(evt)
+		return
+	}
 	c.UserLogin.QueueRemoteEvent(evt)
 }
 

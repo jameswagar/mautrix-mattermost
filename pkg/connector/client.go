@@ -93,9 +93,10 @@ type MattermostClient struct {
 	// fatal error); cancel stops it, and is nil while no connection loop runs.
 	// loopGen tells a loop that has exited whether it is still the current
 	// one. All three are guarded by mu.
-	done    <-chan struct{}
-	cancel  context.CancelFunc
-	loopGen uint64
+	done     <-chan struct{}
+	cancel   context.CancelFunc
+	loopGen  uint64
+	loopDone chan struct{} // closed when the matching connectLoop has fully exited
 
 	// probeChannelFn overrides the channel lifecycle probe in tests. When nil,
 	// mattermost.ProbeChannel is used.
@@ -111,6 +112,16 @@ type MattermostClient struct {
 	// answer (Queued, Ignored or Failed) and is used to decide whether a
 	// deferred check will ever run.
 	queueRemoteEventFn func(bridgev2.RemoteEvent) bridgev2.EventHandlingResult
+	queueTeamFn        func(bridgev2.RemoteEvent)
+	queueChannelFn     func(bridgev2.RemoteEvent)
+	queuePostedFn      func(bridgev2.RemoteEvent)
+	queueLifecycleFn   func(bridgev2.RemoteEvent)
+	// detachChildrenFn overrides clearing the parent link of a space's
+	// children in tests.
+	detachChildrenFn func(context.Context, networkid.PortalKey) error
+	// spaceHasOtherLoginsFn overrides checking whether another login shares
+	// a team space in tests.
+	spaceHasOtherLoginsFn func(context.Context, networkid.PortalKey) (bool, error)
 
 	// lifecycleMu guards channelGen/deletedChannels/pendingChecks and makes the
 	// generation check + deletion commit atomic with respect to restores.
@@ -258,7 +269,15 @@ func (c *MattermostClient) queueChannelResync(ch *mattermost.Channel) {
 	if !c.ownsChannel(ch) {
 		return
 	}
-	c.queueEvent(c.channelResyncEvent(ch))
+	c.queueChannelEvent(c.channelResyncEvent(ch))
+}
+
+func (c *MattermostClient) queueChannelEvent(ev bridgev2.RemoteEvent) {
+	if c.queueChannelFn != nil {
+		c.queueChannelFn(ev)
+		return
+	}
+	c.queueEvent(ev)
 }
 
 // channelResyncEvent builds the ChatResync that creates or refreshes a
@@ -324,6 +343,8 @@ func (c *MattermostClient) Connect(ctx context.Context) {
 		}
 	}
 	c.mu.Lock()
+	// A Disconnect that timed out leaves cancel set until the old loop exits;
+	// until then a second loop is not started on this client.
 	if c.cancel != nil {
 		c.mu.Unlock()
 		return
@@ -333,6 +354,8 @@ func (c *MattermostClient) Connect(ctx context.Context) {
 	c.done = ctx.Done()
 	c.loopGen++
 	gen := c.loopGen
+	loopDone := make(chan struct{})
+	c.loopDone = loopDone
 	c.mu.Unlock()
 	if c.UserID == "" {
 		id, _, err := mattermost.GetSelfContext(ctx, c.serverURL(), c.Token)
@@ -343,7 +366,7 @@ func (c *MattermostClient) Connect(ctx context.Context) {
 	// Before anything is synced, so names come out in the right format.
 	c.resolveNameFormat(c.lifecycleLogger())
 	c.startPresencePoller(ctx.Done())
-	go c.connectLoop(ctx, cancel, gen)
+	go c.connectLoop(ctx, cancel, gen, loopDone)
 }
 
 // connectionDone is closed when the current connection is stopped.
@@ -353,7 +376,7 @@ func (c *MattermostClient) connectionDone() <-chan struct{} {
 	return c.done
 }
 
-func (c *MattermostClient) connectLoop(ctx context.Context, cancel context.CancelFunc, gen uint64) {
+func (c *MattermostClient) connectLoop(ctx context.Context, cancel context.CancelFunc, gen uint64, loopDone chan struct{}) {
 	var workers sync.WaitGroup
 	defer func() {
 		cancel()
@@ -363,9 +386,20 @@ func (c *MattermostClient) connectLoop(ctx context.Context, cancel context.Cance
 			c.cancel = nil
 		}
 		c.mu.Unlock()
+		close(loopDone)
 	}()
 	workers.Go(func() { c.runBurnReconcileLoop(ctx.Done(), burnReconcileEvery) })
 	workers.Go(func() { c.startLifecyclePoll(ctx) })
+	hints := make(chan channelLifecycleHint, 100)
+	workers.Go(func() { c.runChannelLifecycle(ctx, hints) })
+	submit := func(hint channelLifecycleHint) {
+		select {
+		case hints <- hint:
+		default:
+			lg := c.lifecycleLogger()
+			lg.Warn().Str("channel_id", hint.channelID).Msg("Channel lifecycle queue full")
+		}
+	}
 	backoff := 5 * time.Second
 	failures := 0
 	for ctx.Err() == nil {
@@ -384,7 +418,8 @@ func (c *MattermostClient) connectLoop(ctx context.Context, cancel context.Cance
 			c.client = cl
 			c.mu.Unlock()
 			stopClose := context.AfterFunc(ctx, cl.Close)
-			c.processEvents() // blocks until WS closes
+			spawn := func(task func()) { workers.Go(task) }
+			c.processEventsLoop(ctx, cl.Events, spawn, submit) // blocks until WS closes
 			stopClose()
 			if ctx.Err() != nil {
 				return
@@ -420,8 +455,15 @@ func (c *MattermostClient) connectLoop(ctx context.Context, cancel context.Cance
 }
 
 func (c *MattermostClient) processEvents() {
-	done := c.connectionDone()
-	for raw := range c.client.Events {
+	c.processEventsLoop(context.Background(), c.client.Events, nil, nil)
+}
+
+func (c *MattermostClient) processEventsLoop(ctx context.Context, events <-chan any, spawn func(func()), submitLifecycle func(channelLifecycleHint)) {
+	done := ctx.Done()
+	for raw := range events {
+		if ctx.Err() != nil {
+			continue // drain the socket reader on shutdown
+		}
 		// Debug visibility: without this the connector is silent between the
 		// websocket and the portal queue, which hides dropped lifecycle events.
 		lg := c.lifecycleLogger()
@@ -432,12 +474,17 @@ func (c *MattermostClient) processEvents() {
 			c.sendState(status.BridgeState{
 				StateEvent: status.StateConnected,
 			})
-			go func() {
+			run := func() {
 				c.refreshBurnSettings() // before the sync so room capabilities carry the timer
-				c.syncChannels()
+				c.syncChannelsContext(ctx)
 				c.reconcileAcknowledgements()
 				c.runBurnSettingsLoop(done, burnSettingsRefresh) // blocks until disconnect, so it goes last
-			}()
+			}
+			if spawn != nil {
+				spawn(run)
+			} else {
+				go run()
+			}
 
 		case *mattermost.PostedEvent:
 			if evt.Post == nil || !c.ownsPost(evt) {
@@ -449,6 +496,9 @@ func (c *MattermostClient) processEvents() {
 				// Backstop for a missed channel_restored event: the room must be
 				// writable before the notice below is relayed. Queued first, so
 				// the portal lane applies it before the notice.
+				if restored := c.restoreChannelFromNotice(evt.Post.Type, evt.ChannelID); restored != nil {
+					c.queueChannelResync(restored)
+				}
 				c.queueLifecycleCheck(evt.ChannelID, false)
 			}
 			// Pre-seed the channel cache from the inline WS metadata so that
@@ -468,7 +518,7 @@ func (c *MattermostClient) processEvents() {
 				c.mu.Unlock()
 			}
 			sender := c.postSender(evt.Post)
-			c.queueEvent(&simplevent.Message[*mattermost.Post]{
+			msg := &simplevent.Message[*mattermost.Post]{
 				EventMeta: simplevent.EventMeta{
 					Type:         bridgev2.RemoteEventMessage,
 					CreatePortal: true,
@@ -486,7 +536,12 @@ func (c *MattermostClient) processEvents() {
 					}
 					return cm, err
 				},
-			})
+			}
+			if c.queuePostedFn != nil {
+				c.queuePostedFn(msg)
+			} else {
+				c.queueEvent(msg)
+			}
 
 		case *mattermost.PostEditedEvent:
 			// Mattermost emits post_edited for acknowledgement metadata too.
@@ -629,6 +684,9 @@ func (c *MattermostClient) processEvents() {
 			// post that follows, so the "unarchived" notice (sent from the
 			// user's own account) is not blocked by the read-only levels.
 			c.queueLifecycleCheck(evt.ChannelID, false)
+			if submitLifecycle != nil {
+				submitLifecycle(channelLifecycleHint{channelID: evt.ChannelID, reconnectOnly: true})
+			}
 
 		case *mattermost.ChannelDeletedEvent:
 			c.mu.Lock()
@@ -674,6 +732,9 @@ func (c *MattermostClient) processEvents() {
 		case *mattermost.TeamUpdatedEvent:
 			c.queueTeamResync(evt.Team)
 
+		case *mattermost.LeaveTeamEvent:
+			c.handleLeaveTeam(evt)
+
 		case *mattermost.ChannelsViewedEvent:
 			c.handleChannelsViewed(evt)
 
@@ -695,7 +756,8 @@ func (c *MattermostClient) processEvents() {
 				Error:      "mm-auth-error",
 				Message:    evt.Message,
 			})
-			go c.Disconnect()
+			// Called from the loop itself, so it cannot wait for the loop.
+			c.stopConnection(false)
 		}
 	}
 
@@ -704,8 +766,17 @@ func (c *MattermostClient) processEvents() {
 
 // syncChannels fetches all teams + channels for the user and queues ChatResync events.
 func (c *MattermostClient) syncChannels() {
-	teams, err := mattermost.GetTeams(c.serverURL(), c.Token, c.UserID)
-	if err != nil {
+	c.syncChannelsContext(context.Background())
+}
+
+// syncChannelsContext is syncChannels with the connection loop's context:
+// cancellation stops the sync and nothing is queued after it.
+func (c *MattermostClient) syncChannelsContext(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	teams, err := mattermost.GetTeamsContext(ctx, c.serverURL(), c.Token, c.UserID)
+	if err != nil || ctx.Err() != nil {
 		return
 	}
 
@@ -720,13 +791,22 @@ func (c *MattermostClient) syncChannels() {
 	c.syncAccountSpaceName()
 
 	// Spaces first, so channels have their parent space when they sync.
+	if ctx.Err() != nil {
+		return
+	}
 	c.syncTeams(teams)
 
 	for _, team := range teams {
-		channels, err := mattermost.GetChannelsForUser(c.serverURL(), c.Token, c.UserID, team.ID)
+		if ctx.Err() != nil {
+			return
+		}
+		channels, err := mattermost.GetChannelsForUserContext(ctx, c.serverURL(), c.Token, c.UserID, team.ID)
 		if err != nil {
 			listingComplete = false
 			continue
+		}
+		if ctx.Err() != nil {
+			return
 		}
 
 		if !c.syncMemberships(team.ID) {
@@ -752,6 +832,9 @@ func (c *MattermostClient) syncChannels() {
 		c.mu.Unlock()
 
 		for _, ch := range owned {
+			if ctx.Err() != nil {
+				return
+			}
 			if seenChannels[ch.ID] {
 				continue // DMs appear in multiple teams
 			}
@@ -779,15 +862,36 @@ func (c *MattermostClient) syncChannels() {
 	}
 }
 
-// Disconnect stops the connection and its workers. It may be called any
-// number of times, and Connect may follow it at once.
+// disconnectWait bounds how long Disconnect waits for the connection loop to
+// stop. A handler stuck in a request without a context must not hang the
+// bridge, so a timeout is logged instead.
+var disconnectWait = 10 * time.Second
+
+// Disconnect stops the connection and waits for its loop and workers to exit,
+// so that when bridgev2 replaces this client the old loop is no longer
+// syncing channels or handling events next to the new one.
 func (c *MattermostClient) Disconnect() {
-	c.mu.Lock()
-	cancel := c.cancel
-	c.cancel = nil
-	c.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	c.stopConnection(true)
+}
+
+// stopConnection cancels the connection. It only waits for the loop to exit
+// when wait is set; the loop itself must not wait for itself.
+func (c *MattermostClient) stopConnection(wait bool) {
+	c.mu.RLock()
+	cancel, loopDone := c.cancel, c.loopDone
+	c.mu.RUnlock()
+	if cancel == nil {
+		return
+	}
+	cancel()
+	if !wait || loopDone == nil {
+		return
+	}
+	select {
+	case <-loopDone:
+	case <-time.After(disconnectWait):
+		lg := c.lifecycleLogger()
+		lg.Warn().Dur("timeout", disconnectWait).Msg("Mattermost connection loop did not stop in time")
 	}
 }
 

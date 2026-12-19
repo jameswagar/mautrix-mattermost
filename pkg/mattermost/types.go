@@ -280,6 +280,13 @@ type Team struct {
 	LastTeamIconUpdate int64 `json:"last_team_icon_update"`
 }
 
+// LeaveTeamEvent signals that a user left, or was removed from, a team. The
+// server also sends it to the team's other members, so check UserID.
+type LeaveTeamEvent struct {
+	TeamID string
+	UserID string
+}
+
 // ChannelMember represents a user's membership in a channel, with their
 // notification preferences for it.
 type ChannelMember struct {

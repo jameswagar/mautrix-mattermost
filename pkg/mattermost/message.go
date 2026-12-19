@@ -11,6 +11,10 @@ func (c *Client) SendPost(channelID, message string, rootID string, fileIDs ...s
 }
 
 // SendPost is a standalone function for posting without a Client instance.
+//
+// create_at is left to the server. Mattermost honours a client-supplied value,
+// so stamping it here from the local clock puts every post from a host whose
+// clock is slow above messages that were really written before it.
 func SendPost(serverURL, token, channelID, message, rootID string, fileIDs ...string) (string, error) {
 	return SendPostWith(serverURL, token, NewPost{ChannelID: channelID, Message: message, RootID: rootID, FileIDs: fileIDs})
 }

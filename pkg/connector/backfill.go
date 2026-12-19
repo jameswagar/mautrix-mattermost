@@ -70,6 +70,10 @@ func (c *MattermostClient) fetchChannelMessages(ctx context.Context, params brid
 	}
 
 	intent := c.backfillIntent()
+	// Catch-up backfill into an archived room needs its authors' ghosts to be
+	// able to post (see allowArchivedPosting).
+	archived := c.channelArchived(channelID)
+	authors := map[string]bool{}
 
 	// pl.Order is newest-first; reverse to oldest-first for backfill.
 	msgs := make([]*bridgev2.BackfillMessage, 0, len(pl.Order))
@@ -79,7 +83,20 @@ func (c *MattermostClient) fetchChannelMessages(ctx context.Context, params brid
 		if !ok || post == nil || post.DeleteAt != 0 {
 			continue // skip deleted posts
 		}
-		msgs = append(msgs, c.newBackfillMessage(ctx, intent, params.Portal, post, ""))
+		msg := c.newBackfillMessage(ctx, intent, params.Portal, post, "")
+		authors[post.UserID] = true
+		if post.Metadata != nil {
+			for _, r := range post.Metadata.Reactions {
+				if r != nil && r.UserID != "" && r.DeleteAt == 0 {
+					authors[r.UserID] = true
+				}
+			}
+		}
+		msgs = append(msgs, msg)
+	}
+
+	if archived {
+		c.allowArchivedPosting(ctx, params.Portal.MXID, authors)
 	}
 
 	resp := &bridgev2.FetchMessagesResponse{
@@ -261,6 +278,12 @@ func allBackfillFromMe(msgs []*bridgev2.BackfillMessage) bool {
 // user and emoji are dropped. The emoji is converted exactly as for live
 // reactions, and the sender is built the same way as for the message itself.
 func (c *MattermostClient) backfillReactions(post *mattermost.Post) []*bridgev2.BackfillReaction {
+	return c.backfillReactionsFor(post, nil)
+}
+
+// backfillReactionsFor is backfillReactions for a room that may need
+// allowArchivedPosting. The reacting users are added to authors, if given.
+func (c *MattermostClient) backfillReactionsFor(post *mattermost.Post, authors map[string]bool) []*bridgev2.BackfillReaction {
 	if post == nil || post.Metadata == nil || len(post.Metadata.Reactions) == 0 {
 		return nil
 	}
@@ -278,6 +301,9 @@ func (c *MattermostClient) backfillReactions(post *mattermost.Post) []*bridgev2.
 		seen[key] = true
 
 		sender := c.eventSender(r.UserID)
+		if authors != nil {
+			authors[r.UserID] = true
+		}
 		var ts time.Time // zero: bridgev2 places it just after the message
 		if r.CreateAt > 0 {
 			ts = time.UnixMilli(r.CreateAt)
