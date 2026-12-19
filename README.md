@@ -325,6 +325,15 @@ Mattermost's own messages, such as "alice joined the channel" or "bob added to
 the channel by alice", come from the bridge bot as notices, not from the person
 they name.
 
+## Incoming Mattermost calls
+
+A fresh incoming one-to-one DM call can show Beeper's incoming-call popup
+when the Mattermost Calls plugin has ringing enabled. The bridge tags the
+existing call post, not a second message, and adds an **Open in Mattermost**
+link to that post. Answer in Mattermost; Beeper decides whether to offer an
+app-launch button in the popup. Your own calls, known muted Mattermost DMs,
+group and channel calls, edits, and history do not trigger the popup.
+
 ## Loading older history
 
 Clients such as Beeper load older messages on demand when you scroll back. The

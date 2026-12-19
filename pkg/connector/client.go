@@ -480,7 +480,11 @@ func (c *MattermostClient) processEvents() {
 				ID:   networkid.MessageID(evt.Post.ID),
 				Data: evt.Post,
 				ConvertMessageFunc: func(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, data *mattermost.Post) (*bridgev2.ConvertedMessage, error) {
-					return c.convertPost(ctx, intent, portal.MXID, data)
+					cm, err := c.convertPost(ctx, intent, portal.MXID, data)
+					if err == nil && cm != nil {
+						c.addIncomingCallAction(ctx, cm, data, evt.ChannelID, evt.ChannelType)
+					}
+					return cm, err
 				},
 			})
 
