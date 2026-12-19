@@ -386,13 +386,13 @@ never reach the bridge.
 ## About this fork
 
 This fork tracks upstream, ships its own releases, and contributes changes back
-where practical. Several features below have already merged upstream; the
-remaining lifecycle follow-ups are separate PRs.
+where practical. Most upstreamable features and lifecycle fixes below have
+merged upstream; the remaining follow-up is listed as open.
 
 | Change | Upstream status |
 |---|---|
 | Native Matrix threading for Mattermost threads | [#8](https://github.com/bostrot/mautrix-mattermost/pull/8) — merged |
-| Authenticated channel-deletion probe and channel restoration handling | [#9](https://github.com/bostrot/mautrix-mattermost/pull/9) — open, awaiting re-review |
+| Authenticated channel-deletion probe and channel restoration handling | [#9](https://github.com/bostrot/mautrix-mattermost/pull/9) — merged |
 | Reactions backfilled with their messages | [#10](https://github.com/bostrot/mautrix-mattermost/pull/10) — merged |
 | Linked Mattermost posts quoted under their permalinks | [#11](https://github.com/bostrot/mautrix-mattermost/pull/11) — merged |
 | Transient websocket-disconnect status | [#12](https://github.com/bostrot/mautrix-mattermost/pull/12) — merged |
@@ -401,21 +401,31 @@ remaining lifecycle follow-ups are separate PRs.
 | Two-way read-state sync | [#15](https://github.com/bostrot/mautrix-mattermost/pull/15) — merged |
 | Integration-message attachments | [#16](https://github.com/bostrot/mautrix-mattermost/pull/16) — merged |
 | One Matrix space per Mattermost team | [#17](https://github.com/bostrot/mautrix-mattermost/pull/17) — merged |
-| Read-only archived rooms with reversible power levels | [#21](https://github.com/bostrot/mautrix-mattermost/pull/21) — draft; rebase after #9 merges |
-| Opt-in lifecycle polling with a configurable interval | [#22](https://github.com/bostrot/mautrix-mattermost/pull/22) — draft; rebase after #9 merges |
+| Read-only archived rooms with reversible power levels | [#21](https://github.com/bostrot/mautrix-mattermost/pull/21) — merged |
+| Opt-in lifecycle polling with a configurable interval | [#22](https://github.com/bostrot/mautrix-mattermost/pull/22) — merged |
+| Reconnect the websocket after a `channel_restored` event | [#23](https://github.com/bostrot/mautrix-mattermost/pull/23) — merged |
+| Let channel ghosts post in archived rooms | [#24](https://github.com/bostrot/mautrix-mattermost/pull/24) — merged |
+| Make `Disconnect` wait for the connection loop to exit | [#25](https://github.com/bostrot/mautrix-mattermost/pull/25) — merged |
+| Delete a team's space when the user leaves the team | [#26](https://github.com/bostrot/mautrix-mattermost/pull/26) — merged |
+| Let the server set a new post's `create_at` | [#27](https://github.com/bostrot/mautrix-mattermost/pull/27) — merged |
+| Mirror Mattermost GIF picker and Markdown inline images into Matrix | [#28](https://github.com/bostrot/mautrix-mattermost/pull/28) — merged |
+| Address post-merge follow-ups from #23–#25 | [#29](https://github.com/bostrot/mautrix-mattermost/pull/29) — open |
 | DM-title status, optional presence publishing, burn-on-read and acknowledgement workflows | Fork-only; no upstream PRs yet |
 
-The fork's existing lifecycle implementation is broader than the small core fix
-in #9. The separate drafts do not change what is already available in fork
-releases.
+Other fork-only additions (per-team logins, channel mutes, quoted replies, slash
+commands, bundled link previews, incoming call alerts) have no upstream PRs yet.
+The fork has converged on upstream's lifecycle implementation — power-level
+overrides, authenticated deletion probes and channel polling — rather than
+maintaining a separate journaled lifecycle.
 
 How the lifecycle behaves, and what to watch for:
 
-- **Archive** raises the room's `events_default` (and any explicit message overrides) to power level 50 so members cannot post. It never lowers a stricter setting, restores only what it changed, and leaves an administrator's own edits alone.
+- **Archive** raises the room's `events_default` and explicit message levels to power level 50 through bridgev2 power-level overrides, so ordinary members cannot post. Ghost members are raised to the same level so restore notices and archived backfill can post. Restoring sets those levels back to 0, subject to the bridge's own room power level.
+- **Restore notices** are queued after the channel's resync, including after a bridge restart when the channel cache has no archived entry: the bridge fetches the channel once and queues the resync first.
 - **Delete** removes the room only after the server answers with a canonical 404 for an authenticated session. Anything uncertain (a 403, a server error, a dropped connection) keeps the room.
 - Matrix has no compare-and-set for room state, so an administrator edit made at the exact moment of an archive or restore can be overwritten.
-- The deferred delete check requires `async_events: false` in the bridge config. `bbctl` generates it that way; if you set it to `true` the bridge keeps rooms instead of deleting them.
-- The bridge polls the channel list about every 30 seconds to catch events the Mattermost websocket missed.
+- Lifecycle restore and delete hints rely on ordered portal events, so keep `async_events: false` in the bridge config. `bbctl` generates it that way.
+- Set `network.channel_poll_interval` (for example `30s`) to catch archive and restore events the Mattermost websocket missed. It is empty (polling disabled) by default; the first complete channel listing is the baseline, and incomplete listings keep the previous state.
 
 Releases use plain semantic version tags, and the binary's reported version
 matches the tag. Use the default `jw-main` branch for this fork. Fork release
