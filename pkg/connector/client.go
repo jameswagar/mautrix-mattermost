@@ -474,16 +474,16 @@ func (c *MattermostClient) processEventsLoop(ctx context.Context, events <-chan 
 			c.sendState(status.BridgeState{
 				StateEvent: status.StateConnected,
 			})
-			run := func() {
+			runSync := func() {
 				c.refreshBurnSettings() // before the sync so room capabilities carry the timer
 				c.syncChannelsContext(ctx)
 				c.reconcileAcknowledgements()
 				c.runBurnSettingsLoop(done, burnSettingsRefresh) // blocks until disconnect, so it goes last
 			}
 			if spawn != nil {
-				spawn(run)
+				spawn(runSync)
 			} else {
-				go run()
+				go runSync()
 			}
 
 		case *mattermost.PostedEvent:
@@ -496,7 +496,7 @@ func (c *MattermostClient) processEventsLoop(ctx context.Context, events <-chan 
 				// Backstop for a missed channel_restored event: the room must be
 				// writable before the notice below is relayed. Queued first, so
 				// the portal lane applies it before the notice.
-				if restored := c.restoreChannelFromNotice(evt.Post.Type, evt.ChannelID); restored != nil {
+				if restored := c.restoreChannelFromNotice(ctx, evt.Post.Type, evt.ChannelID); restored != nil {
 					c.queueChannelResync(restored)
 				}
 				c.queueLifecycleCheck(evt.ChannelID, false)
