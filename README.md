@@ -174,6 +174,38 @@ stops the bridge at startup with an error naming the option.
 Mattermost network icon, which clients show as the avatar of your personal Mattermost
 space. Empty (the default) sets none.
 
+## Direct media
+
+By default the bridge copies every Mattermost file attachment to the homeserver.
+With direct media the homeserver stores nothing up front: the bridge sends a custom
+`mxc://` URI and fetches the file from Mattermost's file API, with the session of
+the login that received it, when a client first opens it. The homeserver caches it
+as remote media and can drop it again later. If the file is deleted on Mattermost
+or that login is logged out, the file can no longer be loaded.
+
+It is set in the bridge's main config (not under `network:`):
+
+```yaml
+direct_media:
+    enabled: true
+    # A name that delegates to the bridge, see below.
+    server_name: mattermost-media.example.com
+    # Defaults to server_name:443.
+    well_known_response:
+    media_id_prefix:
+    allow_proxy: true
+    # Generated on first start. Never change it afterwards: it signs the
+    # mxc:// URIs, so a new key breaks all files sent before.
+    server_key: generate
+```
+
+Homeservers fetch these files over federation, so `server_name` must reach the
+bridge's appservice listener on port 443, either directly or through
+`/.well-known/matrix/server`. Only these paths need to be public:
+`/.well-known/matrix/server`, `/_matrix/key/v2/` and `/_matrix/federation/v1/media/`
+(plus `/_matrix/federation/v1/version` for federation testers). Inline images
+from Markdown (GIF picker posts) are still copied to the homeserver.
+
 ## Status on DM titles
 
 `network.dm_status` shows the other person's Mattermost status on a 1:1 DM's title,
@@ -387,7 +419,7 @@ never reach the bridge.
 
 This fork tracks upstream, ships its own releases, and contributes changes back
 where practical. Most upstreamable features and lifecycle fixes below have
-merged upstream; the remaining follow-up is listed as open.
+merged upstream.
 
 | Change | Upstream status |
 |---|---|
@@ -409,7 +441,9 @@ merged upstream; the remaining follow-up is listed as open.
 | Delete a team's space when the user leaves the team | [#26](https://github.com/bostrot/mautrix-mattermost/pull/26) — merged |
 | Let the server set a new post's `create_at` | [#27](https://github.com/bostrot/mautrix-mattermost/pull/27) — merged |
 | Mirror Mattermost GIF picker and Markdown inline images into Matrix | [#28](https://github.com/bostrot/mautrix-mattermost/pull/28) — merged |
-| Address post-merge follow-ups from #23–#25 | [#29](https://github.com/bostrot/mautrix-mattermost/pull/29) — open |
+| Address post-merge follow-ups from #23–#25 | [#29](https://github.com/bostrot/mautrix-mattermost/pull/29) — merged |
+| Serve Mattermost files as direct media (optional, written upstream) | [#31](https://github.com/bostrot/mautrix-mattermost/pull/31) — merged |
+| Bound the channel fetch after a restore notice (upstream follow-up to #29) | [#32](https://github.com/bostrot/mautrix-mattermost/pull/32) — merged |
 | DM-title status, optional presence publishing, burn-on-read and acknowledgement workflows | Fork-only; no upstream PRs yet |
 
 Other fork-only additions (per-team logins, channel mutes, quoted replies, slash

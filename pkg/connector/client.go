@@ -214,6 +214,8 @@ type MattermostClient struct {
 	viewChannelFn    func(channelID string) error
 	markThreadReadFn func(teamID, rootID string, ms int64) error
 	threadRootFn     func(threadMXID string) string
+	// restoreFetchTimeout overrides defaultRestoreFetchTimeout in tests.
+	restoreFetchTimeout time.Duration
 }
 
 var _ bridgev2.NetworkAPI = (*MattermostClient)(nil)

@@ -12,6 +12,7 @@ import (
 
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/bostrot/mautrix-mattermost/pkg/mattermost"
@@ -21,6 +22,11 @@ import (
 type MattermostConnector struct {
 	Bridge *bridgev2.Bridge
 	Config *Config
+
+	// directMedia is set when bridgev2 enables direct media (see directmedia.go).
+	directMedia bool
+	// getUserLogin overrides the user login lookup for direct media downloads in tests.
+	getUserLogin func(ctx context.Context, id networkid.UserLoginID) (*bridgev2.UserLogin, error)
 }
 
 var _ bridgev2.NetworkConnector = (*MattermostConnector)(nil)

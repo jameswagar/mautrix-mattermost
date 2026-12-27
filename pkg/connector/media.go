@@ -143,6 +143,18 @@ func (c *MattermostClient) convertPost(ctx context.Context, intent bridgev2.Matr
 	}, nil
 }
 
+// attachmentPartID returns the part ID of a file attachment.
+//
+// bridgev2 synthesizes missing thread-root event IDs with an empty part ID.
+// The first successful attachment gets that ID, even if an earlier one failed.
+// Existing bridged attachment IDs are unaffected.
+func attachmentPartID(fileID string, partsSoFar int) networkid.PartID {
+	if partsSoFar == 0 {
+		return ""
+	}
+	return networkid.PartID("att_" + fileID)
+}
+
 // resolveFiles returns the FileInfo list from post.Metadata.Files when present,
 // otherwise falls back to constructing minimal FileInfo from post.FileIDs.
 func resolveFiles(post *mattermost.Post) []*mattermost.FileInfo {
@@ -240,12 +252,19 @@ func (c *MattermostClient) convertAttachmentParts(ctx context.Context, intent br
 			}
 			continue // skip uploads when no intent available (unit tests)
 		}
-		content, err := c.uploadPostFile(ctx, intent, roomID, fi)
-		if err != nil {
-			if strict {
-				return nil, err
+		content := (*event.MessageEventContent)(nil)
+		if c.directMediaEnabled() {
+			content = c.directMediaContent(ctx, fi)
+		}
+		if content == nil {
+			var err error
+			content, err = c.uploadPostFile(ctx, intent, roomID, fi)
+			if err != nil {
+				if strict {
+					return nil, err
+				}
+				continue
 			}
-			continue
 		}
 		// bridgev2 synthesizes missing thread-root event IDs with an empty part ID.
 		// Use that ID for the first attachment; subsequent parts retain their file ID.
